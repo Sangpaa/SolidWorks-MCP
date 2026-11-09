@@ -14,6 +14,8 @@ All functions here must be called on the thread that owns the COM apartment
 (see com_worker.ComWorker).
 """
 
+import os
+
 import pythoncom
 import win32com.client
 from win32com.client import gencache
@@ -93,14 +95,66 @@ def _speed_up_returns(mod):
         if resultCLSID is not None:
             klass = classes.get(str(resultCLSID))
             if klass is not None:
-                return klass(dispatch)
+                return _bare(dispatch, klass) if _no_qi(klass) else klass(dispatch)
             return slow(dispatch, userName, resultCLSID, typeinfo, clsctx)
         return dynamic.DumbDispatch(dispatch, userName)
 
     mod.Dispatch = fast_dispatch
 
+    # Properties (component.Transform2) and methods that return arrays
+    # (body.GetFaces()) wrap their results through DispatchBaseClass.
+    # _get_good_object_, which calls win32com's own Dispatch: the slow path
+    # above, once per array element. Each generated class gets the fast one.
+    def fast_good_object(self, obj, obUserName=None, resultCLSID=None):
+        if obj is None:
+            return None
+        if isinstance(obj, tuple):
+            return tuple(fast_good_object(self, o, obUserName, resultCLSID) for o in obj)
+        if isinstance(obj, _PyIDispatch):
+            return fast_dispatch(obj, obUserName, resultCLSID)
+        return obj
+
+    for klass in set(classes.values()):
+        if isinstance(klass, type) and issubclass(klass, win32com.client.DispatchBaseClass):
+            klass._get_good_object_ = fast_good_object
+
 
 _PyIDispatch = pythoncom.TypeIIDs[pythoncom.IID_IDispatch]
+
+# Interfaces whose objects take every one of their calls through the IDispatch
+# they come with, so wrapping them needs no QueryInterface.
+#
+# A QueryInterface on an object SolidWorks just returned is a cross-process
+# round trip of about 1.5 ms. That is several times the cost of the property
+# read that follows it. Walking the 2033 components of an assembly for their
+# names and transforms took 7.4 s with the QueryInterface calls and 0.6 s
+# without them (SOLIDWORKS 2021).
+#
+# Verified, with identical results, on components, features, bodies, faces,
+# edges, faces as IEntity, mates and their entities, and math transforms.
+# These dispid spaces do not overlap with IEntity's.
+#
+# Documents are left out on purpose. IModelDoc2, IPartDoc, IAssemblyDoc and
+# IDrawingDoc give 539 dispids different meanings (4 is IPartDoc.FirstFeature
+# but IAssemblyDoc.EditRebuild), so a document must be QueryInterface'd to the
+# interface it is used as. Set SOLIDWORKS_MCP_ALWAYS_QI=1 to QueryInterface
+# everything, as before.
+NO_QI_INTERFACES = frozenset({
+    "IComponent2", "IFeature", "IBody2", "IFace2", "IEdge", "IVertex", "IEntity",
+    "IMate2", "IMateEntity2", "IMathTransform",
+})
+_ALWAYS_QI = os.environ.get("SOLIDWORKS_MCP_ALWAYS_QI", "") not in ("", "0")
+
+
+def _no_qi(cls) -> bool:
+    return not _ALWAYS_QI and cls.__name__ in NO_QI_INTERFACES
+
+
+def _bare(oleobj, cls):
+    """An instance of generated class `cls` on `oleobj` as it is (no QueryInterface)."""
+    inst = cls.__new__(cls)
+    inst.__dict__["_oleobj_"] = oleobj
+    return inst
 
 
 def wrap(obj, cls):
@@ -114,6 +168,8 @@ def wrap(obj, cls):
     if type(obj) is cls:
         return obj  # already this interface: skip the QueryInterface of a re-wrap
     oleobj = getattr(obj, "_oleobj_", obj)
+    if isinstance(oleobj, _PyIDispatch) and _no_qi(cls):
+        return _bare(oleobj, cls)
     return cls(oleobj)
 
 

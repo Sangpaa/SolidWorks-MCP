@@ -355,7 +355,57 @@ a proven battery socket:
    a solid wall where the reference is hollow; an unmatched loop is a pocket
    or hole only one of them has.
 
-## 7. Limits and housekeeping
+## 7. Large assemblies (hundreds to thousands of components)
+
+Times below are from a 2033-component, 212-mate assembly on SOLIDWORKS 2021.
+
+- Start with `list_components(boxes=False)`: names, state (resolved /
+  lightweight / suppressed), hidden, placement, and every mate with its error,
+  in about a second. Boxes cost several seconds more.
+- Narrow the slow checks: use `check_interference(components=[...])`, not the
+  whole assembly (70 s), and `measure_distance` between the sub-assemblies you
+  care about.
+- For anything no tool covers, use `run_python`. Keep what it builds in
+  variables, which persist between calls, and reuse them. Walking all 2033
+  components for names and transforms takes under 1 s. Examples:
+
+  ```python
+  # once: every component by its path, and where each one is
+  asm = wrap(model, mod.IAssemblyDoc)
+  comps = {c.Name2: c for c in (wrap(x, mod.IComponent2) for x in asm.GetComponents(False))}
+  before = {n: list(c.Transform2.ArrayData)[:12] for n, c in comps.items()}
+  sw.GetErrorMessages()  # empties SolidWorks' message list, so the next read holds only what follows
+  ```
+  ```python
+  # after a change: which components moved (mm), and which mates fail
+  model.EditRebuild3()
+  moved = {n: round(max(abs(a - b) for a, b in zip(before[n][9:], list(c.Transform2.ArrayData)[9:12])) * 1000, 4)
+           for n, c in comps.items() if c.Transform2 is not None}
+  moved = {n: d for n, d in moved.items() if d > 1e-3}
+  failing = [m.Name for m in session._mates() if m.GetErrorCode2()[0]]
+  {"moved": moved, "failing": failing, "messages": sw.GetErrorMessages()}
+  ```
+  `sw.GetErrorMessages()` returns SolidWorks' own text, in the language of the
+  installation, such as "This mate cannot be solved". The feature error codes
+  (often 51) say much less. It returns every message since it was last read,
+  from all open documents, and empties the list. So read it once before the
+  change and once after the rebuild.
+- Rebuild with `model.EditRebuild3()` (0.7 s), not `ForceRebuild3(False)`
+  (20 s). The forced rebuild remakes every part of every component. Use it only
+  when you have to.
+- Components inside a sub-assembly: change them in the sub-assembly's own
+  document (`sw.ActivateDoc3(title, False, 0, 0)`, select its component,
+  `Extension.DeleteSelection2(0)`). Save only that document with
+  `Save3(1, 0, 0)`, so that the hundreds of documents marked as changed by
+  resolving lightweight components are not all written back.
+- A dialog that SolidWorks raises halfway (a rebuild prompt, read-only or view
+  mode, a performance notice) makes the call fail within seconds, naming it.
+  Answer it with `answer_dialog`; the held call then finishes. A document
+  opened read-only or as "view only" (its title ends in "[View Only]", or the
+  same in the installation's language)
+  cannot be closed through the API: ask the user to close it.
+
+## 8. Limits and housekeeping
 
 - Not available: importing meshes as bodies (slice them instead), sketches on
   arbitrary planes (a person's planes work in `add_mirror` and

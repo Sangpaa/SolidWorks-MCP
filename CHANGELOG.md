@@ -5,6 +5,34 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Changed (2)
+- About 10x faster object access in large assemblies, with identical results.
+  Measured on 2033 components, 212 mates, SOLIDWORKS 2021:
+
+  | Operation | Before | After |
+  |---|---|---|
+  | Walking all components, names and transforms | 7.9 s | 0.8 s |
+  | 39,109 faces with their normals | 87.6 s | 8.2 s |
+  | `get_assembly_bounding_box` | 14.8 s | 4.5 s |
+  | `list_components` with boxes | 15.2 s | 3.3 s |
+  | `list_components` without boxes | 2.4 s | 0.8 s |
+
+  - Components, features, bodies, faces, edges, vertices, entities, mates,
+    mate entities and math transforms are wrapped without a QueryInterface.
+    That is one cross-process round trip (~1.5 ms) per object saved; these
+    objects answer every call on the IDispatch they come with (verified,
+    identical results). Documents are still QueryInterface'd, because
+    IModelDoc2, IPartDoc and IAssemblyDoc give 539 dispids different
+    meanings. `SOLIDWORKS_MCP_ALWAYS_QI=1` restores the old behaviour.
+  - Properties (`Transform2`) and methods returning arrays (`GetFaces`,
+    `GetBodies2`) now wrap their results the fast way too. Before, every
+    array element went through two type-info requests that fail.
+- `run_python` makes SolidWorks' active document current when there is none
+  (after a server restart), so session helpers work.
+- The guide has a section on large assemblies: which tools to start with,
+  `run_python` recipes for snapshots, moved components and mate error
+  messages, and rebuilds.
+
 ### Added
 - A modal dialog in SolidWorks no longer stalls a call until the 120 s
   timeout. While a call runs, the server watches SolidWorks' windows over

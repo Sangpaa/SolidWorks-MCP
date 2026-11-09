@@ -245,3 +245,65 @@ def test_tight_box_of_nothing_is_none(monkeypatch):
     s = SolidWorksSession()
     monkeypatch.setattr(s, "_solid_bodies", lambda part: [])
     assert s._tight_box(["empty"]) is None
+
+
+# --- no QueryInterface for objects that answer every call on their IDispatch --
+
+class IComponent2:  # named like the generated class it stands in for
+    def __init__(self, oleobj):
+        raise AssertionError("QueryInterface path taken")
+
+
+class IAssemblyDoc:
+    def __init__(self, oleobj):
+        self.queried = oleobj
+
+
+def test_a_component_is_wrapped_without_query_interface(monkeypatch):
+    monkeypatch.setattr(binding, "_PyIDispatch", object)
+    monkeypatch.setattr(binding, "_ALWAYS_QI", False)
+    raw = object()
+    wrapped = binding.wrap(raw, IComponent2)
+    assert type(wrapped) is IComponent2 and wrapped._oleobj_ is raw
+
+
+def test_a_document_is_always_query_interfaced(monkeypatch):
+    """IModelDoc2 / IPartDoc / IAssemblyDoc share dispids with different meanings."""
+    monkeypatch.setattr(binding, "_PyIDispatch", object)
+    monkeypatch.setattr(binding, "_ALWAYS_QI", False)
+    raw = object()
+    assert binding.wrap(raw, IAssemblyDoc).queried is raw
+    assert not {"IModelDoc2", "IPartDoc", "IAssemblyDoc", "IDrawingDoc"} & binding.NO_QI_INTERFACES
+
+
+def test_always_qi_switch_restores_query_interface(monkeypatch):
+    monkeypatch.setattr(binding, "_PyIDispatch", object)
+    monkeypatch.setattr(binding, "_ALWAYS_QI", True)
+    with pytest.raises(AssertionError, match="QueryInterface path taken"):
+        binding.wrap(object(), IComponent2)
+
+
+def test_properties_and_arrays_wrap_their_results_the_fast_way(monkeypatch):
+    """Transform2-like properties and GetFaces-like arrays go through
+    _get_good_object_; it must not reach win32com's slow Dispatch."""
+    import win32com.client
+
+    class Generated(win32com.client.DispatchBaseClass):
+        CLSID = "{G}"
+
+    mod = types.SimpleNamespace(CLSIDToClassMap={"{G}": Generated, "{T}": _Typed}, Dispatch=None)
+    class Raw:
+        pass
+
+    monkeypatch.setattr(binding, "_PyIDispatch", Raw)
+    monkeypatch.setattr(binding.win32com.client, "Dispatch",
+                        lambda *a, **k: pytest.fail("slow Dispatch reached"))
+    monkeypatch.setattr(binding.win32com.client.dynamic, "DumbDispatch", lambda ob, name=None: ("dumb", ob))
+    binding._speed_up_returns(mod)
+    inst = Generated.__new__(Generated)
+    a, b = Raw(), Raw()
+    out = inst._get_good_object_((a, b), "GetFaces", None)
+    assert out == (("dumb", a), ("dumb", b))
+    typed = inst._get_good_object_(a, "Transform2", "{T}")
+    assert isinstance(typed, _Typed) and typed.oleobj is a
+    assert inst._get_good_object_(None) is None and inst._get_good_object_(5) == 5
