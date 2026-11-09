@@ -266,8 +266,8 @@ class SolidWorksSession:
         For work no tool covers (a large assembly's mates, error messages,
         components inside sub-assemblies, ...). The namespace persists between
         calls, so caches built once (component maps, faces) are reused.
-        Predefined: sw (ISldWorks), model (current document as IModelDoc2,
-        or SolidWorks' active one), mod (the generated interfaces: mod.IFeature,
+        Predefined: sw (ISldWorks), model (the current document as IModelDoc2;
+        without one, SolidWorks' active document becomes current), mod (the generated interfaces: mod.IFeature,
         mod.IComponent2, ...), wrap(obj, mod.IXxx), session, math; numpy as np
         when installed. Calls run with CommandInProgress set (~25x faster COM)
         and the view still. The value of a final expression, or of a variable
@@ -290,8 +290,10 @@ class SolidWorksSession:
                 ns["np"] = numpy
             except ImportError:
                 pass
-        model = self._model if self._model is not None else binding.wrap(sw.ActiveDoc, self._mod.IModelDoc2)
-        ns["model"] = model
+        if self._model is None:
+            # adopt SolidWorks' active document, so session helpers (session._mates(), ...) work on it
+            self._model = binding.wrap(sw.ActiveDoc, self._mod.IModelDoc2)
+        ns["model"] = self._model
         ns.pop("result", None)
         tree = ast.parse(code, "<run_python>", "exec")
         tail = None
@@ -307,10 +309,10 @@ class SolidWorksSession:
                 elif "result" in ns:
                     value = ns["result"]
         except Exception as exc:  # noqa: BLE001 - the traceback is the answer
-            lines = traceback.format_exception(type(exc), exc, exc.__traceback__)
-            trimmed = [line for line in lines if "solidworks_mcp" not in line or "<run_python>" in line]
+            frames = traceback.extract_tb(exc.__traceback__)[1:]  # from the script down, without run_python itself
+            trace = "".join(traceback.format_list(frames) + traceback.format_exception_only(type(exc), exc))
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
-                    "traceback": "".join(trimmed)[-4000:], "stdout": out.getvalue()[-20000:]}
+                    "traceback": trace[-4000:], "stdout": out.getvalue()[-20000:]}
         return {"ok": True, "result": _jsonable(value), "stdout": out.getvalue()[-20000:]}
 
     # --- status ---------------------------------------------------------------

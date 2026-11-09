@@ -110,6 +110,15 @@ def test_run_python_keeps_its_namespace_between_calls(monkeypatch):
     assert s.run_python("cache['a']")["result"] == 1
 
 
+def test_run_python_adopts_the_active_document(monkeypatch):
+    s = _script_session(monkeypatch)
+    active = object()
+    s._sw.ActiveDoc = active
+    monkeypatch.setattr("solidworks_mcp.session.binding.wrap", lambda obj, cls: obj)
+    assert s.run_python("model is session._model")["result"] is True
+    assert s._model is active
+
+
 def test_run_python_reports_a_failure_with_its_traceback(monkeypatch):
     s = _script_session(monkeypatch)
     r = s.run_python("1 / 0")
