@@ -42,6 +42,7 @@ from .constants import (
     SCREW_FITS,
     SKETCH_STATUSES,
     SW_CHAMFER_ANGLE_DISTANCE,
+    SW_COMPONENT_FULLY_RESOLVED,
     SW_COMPONENT_LIGHTWEIGHT_STATES,
     SW_COMPONENT_SUPPRESSED,
     SW_CONSTRAINED_CORNER_KEEP,
@@ -145,6 +146,24 @@ from .sketch_constraints import MAX_DIMENSIONED_VERTICES, SketchDefiner
 from .units import deg_to_rad, m_to_mm, mm_to_m
 
 
+def _jsonable(value, depth=0):
+    """`value` as JSON-able data for a tool result: COM objects and other
+    unknown types as their repr, sequences and dicts element by element."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if depth < 6 and isinstance(value, dict):
+        return {str(k): _jsonable(v, depth + 1) for k, v in list(value.items())[:5000]}
+    if depth < 6 and isinstance(value, (list, tuple, set, frozenset)):
+        return [_jsonable(v, depth + 1) for v in list(value)[:5000]]
+    tolist = getattr(value, "tolist", None)  # numpy arrays and scalars
+    if callable(tolist):
+        try:
+            return _jsonable(tolist(), depth + 1)
+        except Exception:  # noqa: BLE001
+            pass
+    return repr(value)[:2000]
+
+
 class SolidWorksSession:
     """Holds the SolidWorks connection and the current part document."""
 
@@ -154,6 +173,7 @@ class SolidWorksSession:
         self._model = None    # current IModelDoc2
         self._quiet_depth = 0  # inside _quiet_ui
         self._to_wake = []     # (document, [(object, property)]) to switch back on after it
+        self.pid = None        # SolidWorks' process id: the dialog watch reads its windows
 
     # --- connection -----------------------------------------------------------
 
@@ -166,6 +186,10 @@ class SolidWorksSession:
         """Attach to the running SolidWorks instance and configure it for automation."""
         self._sw = binding.connect()
         self._mod = binding.module()
+        try:
+            self.pid = int(self._sw.GetProcessID())
+        except (pythoncom.com_error, TypeError, AttributeError):
+            self.pid = None
         self._configure_for_automation()
         return self.get_status()
 
@@ -233,6 +257,61 @@ class SolidWorksSession:
                 "Call 'new_assembly' or 'open_assembly' first."
             )
         return binding.wrap(model, self._mod.IAssemblyDoc)
+
+    # --- scripting ------------------------------------------------------------
+
+    def run_python(self, code: str) -> dict:
+        """Run Python against the connected SolidWorks, on the COM thread.
+
+        For work no tool covers (a large assembly's mates, error messages,
+        components inside sub-assemblies, ...). The namespace persists between
+        calls, so caches built once (component maps, faces) are reused.
+        Predefined: sw (ISldWorks), model (current document as IModelDoc2,
+        or SolidWorks' active one), mod (the generated interfaces: mod.IFeature,
+        mod.IComponent2, ...), wrap(obj, mod.IXxx), session, math; numpy as np
+        when installed. Calls run with CommandInProgress set (~25x faster COM)
+        and the view still. The value of a final expression, or of a variable
+        named `result`, is returned (JSON-able values as they are, else repr),
+        with what was printed.
+        """
+        import ast
+        import io
+        import math
+        import traceback
+        from contextlib import redirect_stdout
+
+        sw = self._ensure()
+        ns = self.__dict__.setdefault("_py_ns", {})
+        if not ns:
+            ns.update(sw=sw, mod=self._mod, wrap=binding.wrap, session=self, math=math,
+                      pythoncom=pythoncom)
+            try:
+                import numpy
+                ns["np"] = numpy
+            except ImportError:
+                pass
+        model = self._model if self._model is not None else binding.wrap(sw.ActiveDoc, self._mod.IModelDoc2)
+        ns["model"] = model
+        ns.pop("result", None)
+        tree = ast.parse(code, "<run_python>", "exec")
+        tail = None
+        if tree.body and isinstance(tree.body[-1], ast.Expr):
+            tail = ast.Expression(tree.body.pop().value)
+        out = io.StringIO()
+        value = None
+        try:
+            with redirect_stdout(out):
+                exec(compile(tree, "<run_python>", "exec"), ns)
+                if tail is not None:
+                    value = eval(compile(tail, "<run_python>", "eval"), ns)
+                elif "result" in ns:
+                    value = ns["result"]
+        except Exception as exc:  # noqa: BLE001 - the traceback is the answer
+            lines = traceback.format_exception(type(exc), exc, exc.__traceback__)
+            trimmed = [line for line in lines if "solidworks_mcp" not in line or "<run_python>" in line]
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                    "traceback": "".join(trimmed)[-4000:], "stdout": out.getvalue()[-20000:]}
+        return {"ok": True, "result": _jsonable(value), "stdout": out.getvalue()[-20000:]}
 
     # --- status ---------------------------------------------------------------
 
@@ -3871,9 +3950,11 @@ class SolidWorksSession:
         bounding box. A tool that switched documents is not rolled back.
         """
         self._reattach_if_gone()
-        snapshot = self._history_snapshot()
-        busy = self._command_in_progress(True)
+        busy = self._command_in_progress(True)  # first: the snapshot's calls run ~25x faster with it
+        snapshot = None
         try:
+            if getattr(fn, "__name__", None) not in self._READ_ONLY_TOOLS:
+                snapshot = self._history_snapshot()
             with self._quiet_ui():
                 return fn(*args, **kwargs)
         except SolidWorksError as exc:
@@ -3886,6 +3967,16 @@ class SolidWorksSession:
             raise
         finally:
             self._command_in_progress(busy)
+
+    # Tools that add nothing to the history: nothing to roll back, so run_guarded
+    # skips the history snapshot (a walk of the whole feature tree) for them.
+    _READ_ONLY_TOOLS = frozenset({
+        "get_status", "describe_installation", "list_documents", "list_equations",
+        "list_dimensions", "read_sketch", "list_features", "get_mass_properties",
+        "get_bounding_box", "list_faces", "list_edges", "list_bodies", "list_components",
+        "measure_distance", "get_assembly_bounding_box", "check_interference",
+        "run_python",  # rolls nothing back: a script that fails reports, the agent decides
+    })
 
     # A link into a SolidWorks that is gone (restarted or closed): RPC server
     # unavailable, RPC call failed, object disconnected from its clients
@@ -4114,10 +4205,21 @@ class SolidWorksSession:
         """
         for _ in range(2):
             dim.SystemValue = system_value
-            rebuilt_ok = bool(self._model.ForceRebuild3(False))
+            rebuilt_ok = self._rebuild_changes(self._model)
             if abs(abs(dim.SystemValue) - abs(system_value)) < 1e-9:
                 break
         return rebuilt_ok
+
+    @staticmethod
+    def _rebuild_changes(model) -> bool:
+        """Rebuild what a change touched. In an assembly that is EditRebuild3,
+        not ForceRebuild3: a forced rebuild remakes every part of every
+        component, 20 s for a 2000-component assembly where EditRebuild3 took
+        0.7 s (measured), and the mates solve either way. A part is cheap to
+        rebuild fully, which also catches features a change broke elsewhere."""
+        if int(model.GetType()) == SW_DOC_ASSEMBLY:
+            return bool(model.EditRebuild3())
+        return bool(model.ForceRebuild3(False))
 
     def _joint_angle(self, dim, unit: str, value: float) -> float:
         """The value to write for `value`: an angle mate's dimension turns its
@@ -4930,7 +5032,7 @@ class SolidWorksSession:
         if int(model.GetType()) == SW_DOC_ASSEMBLY:
             assembly = binding.wrap(model, self._mod.IAssemblyDoc)
             assembly.EditRebuild()  # mates move components on a rebuild: measure where they end up
-            return self._joined_box([self._component_box(c) for c in self._components(assembly)])
+            return self._tight_box([part for c in self._components(assembly) for part in self._solid_parts(c)])
         return self._joined_box([self._body_box(body) for body in self._part_bodies()])
 
     def get_bounding_box(self) -> dict:
@@ -5795,7 +5897,65 @@ class SolidWorksSession:
         the assembly axes are found in its part's frame and mapped through that
         part's transform; a sub-assembly joins the boxes of its parts.
         """
-        return self._joined_box([self._part_box(part) for part in self._solid_parts(comp)])
+        return self._tight_box(self._solid_parts(comp))
+
+    # A body's GetBodyBox is loose but holds the body; widened by this much (m)
+    # it can only overstate where the body reaches.
+    _LOOSE_MARGIN_M = 1e-3
+
+    def _tight_box(self, parts) -> dict | None:
+        """The tight box (assembly mm) around the solid bodies of `parts`.
+
+        The tight box is made of six extreme points, one per side, each the
+        furthest of all bodies that way. Every body's loose box (one call)
+        bounds how far it can reach, so per side the bodies are tried
+        furthest-reaching first, and the search stops at the first one whose
+        loose box falls short of the extreme found. For a whole assembly that is
+        a handful of GetExtremePoint calls per side instead of six per body
+        (24 s -> a few seconds for 2000 components)."""
+        items = []  # (body, rotation, shift, scale, loose low, loose high)
+        for part in parts:
+            bodies = self._solid_bodies(part)
+            if not bodies:
+                continue
+            rotation, shift, scale = self._frame(part)
+            for body in bodies:
+                low, high = self._loose_box(body, rotation, shift, scale)
+                items.append((body, rotation, shift, scale, low, high))
+        if not items:
+            return None
+        low, high = [math.inf] * 3, [-math.inf] * 3
+        for axis in range(3):
+            for sign in (1.0, -1.0):
+                reach = (lambda item: item[5][axis]) if sign > 0 else (lambda item: -item[4][axis])
+                best = -math.inf
+                for item in sorted(items, key=reach, reverse=True):
+                    if reach(item) <= best:
+                        break  # this body, and every one after it, cannot reach further
+                    body, rotation, shift, scale = item[:4]
+                    point = self._extreme_point(body, [sign * c for c in rotation[axis]])
+                    coordinate = scale * sum(r * p for r, p in zip(rotation[axis], point)) + shift[axis]
+                    best = max(best, sign * coordinate)
+                if sign > 0:
+                    high[axis] = best
+                else:
+                    low[axis] = -best
+        return {"min_mm": [round(m_to_mm(v), 4) for v in low], "max_mm": [round(m_to_mm(v), 4) for v in high],
+                "size_mm": [round(m_to_mm(h - l), 4) for l, h in zip(low, high)]}
+
+    def _loose_box(self, body, rotation, shift, scale) -> tuple:
+        """Assembly-frame (low, high) in m that surely holds the body: its own
+        GetBodyBox, widened by _LOOSE_MARGIN_M, with its corners mapped through
+        the part's transform. Without a box: unbounded, so it is always tried."""
+        box = body.GetBodyBox()
+        if not isinstance(box, (list, tuple)) or len(box) < 6:
+            return [-math.inf] * 3, [math.inf] * 3
+        m = self._LOOSE_MARGIN_M
+        lo, hi = [c - m for c in box[:3]], [c + m for c in box[3:6]]
+        corners = [[(lo, hi)[(k >> i) & 1][i] for i in range(3)] for k in range(8)]
+        mapped = [[scale * sum(rotation[row][i] * c[i] for i in range(3)) + shift[row] for row in range(3)]
+                  for c in corners]
+        return ([min(p[a] for p in mapped) for a in range(3)], [max(p[a] for p in mapped) for a in range(3)])
 
     def _part_box(self, part) -> dict | None:
         bodies = self._solid_bodies(part)
@@ -5843,13 +6003,17 @@ class SolidWorksSession:
 
     def _solid_parts(self, comp) -> list:
         """The parts holding comp's material. A suppressed part holds none; a
-        lightweight one cannot be measured, as its geometry is not loaded."""
+        lightweight one is resolved first, as its geometry is not loaded."""
         parts = []
         for part in self._part_components(comp):
             state = part.GetSuppression2()
             if state in SW_COMPONENT_LIGHTWEIGHT_STATES:
-                raise SolidWorksError(f"Component '{part.Name2}' is lightweight: SolidWorks has not loaded its "
-                                      "geometry, so it cannot be measured. Set it to resolved.")
+                # resolving loads the geometry; it changes no shape or placement
+                part.SetSuppression2(SW_COMPONENT_FULLY_RESOLVED)
+                state = part.GetSuppression2()
+                if state in SW_COMPONENT_LIGHTWEIGHT_STATES:
+                    raise SolidWorksError(f"Component '{part.Name2}' is lightweight and would not resolve: "
+                                          "SolidWorks has not loaded its geometry, so it cannot be measured.")
             if state != SW_COMPONENT_SUPPRESSED:
                 parts.append(part)
         return parts
@@ -5875,14 +6039,29 @@ class SolidWorksSession:
             raise SolidWorksError(f"SolidWorks found no extreme point of a body (got {result!r}).")
         return result[-3:]
 
-    def _component_entry(self, comp) -> dict:
-        return {
+    # swComponentSuppressionState_e
+    _COMPONENT_STATES = {0: "suppressed", 1: "lightweight", 2: "resolved", 3: "resolved",
+                         4: "lightweight", 5: "internal id mismatch"}
+
+    def _component_entry(self, comp, box: bool = True) -> dict:
+        state = comp.GetSuppression2()
+        entry = {
             "name": comp.Name2,
             "path": comp.GetPathName(),
             "fixed": bool(comp.IsFixed()),
+            "state": self._COMPONENT_STATES.get(state, f"state {state}"),
+            "hidden": not comp.Visible,
             **self._placement(comp),
-            "bounding_box_mm": self._component_box(comp),
         }
+        if box:
+            try:
+                entry["bounding_box_mm"] = self._component_box(comp)
+            except SolidWorksError as exc:
+                if "lightweight" not in str(exc):
+                    raise
+                entry["bounding_box_mm"] = None
+                entry["note"] = "holds lightweight parts: no box until resolved"
+        return entry
 
     def _fix_component(self, asm, comp) -> None:
         """Pin a component in place (FixComponent acts on the selection), and verify."""
@@ -5940,12 +6119,16 @@ class SolidWorksSession:
             self._fix_component(asm, comp)
         return {"ok": True, "component": self._component_entry(comp)}
 
-    def list_components(self) -> dict:
-        """List the components (name, path, fixed, placement, bounding box) and
-        the mates: name, SolidWorks type, the dimension of a distance or angle
-        mate, and the error of a mate SolidWorks flags."""
+    def list_components(self, boxes: bool = True) -> dict:
+        """List the components (name, path, fixed, state, placement, bounding box)
+        and the mates: name, SolidWorks type, the dimension of a distance or
+        angle mate, and the error of a mate SolidWorks flags.
+
+        boxes=False leaves out the bounding boxes, the slow part in a large
+        assembly. A lightweight component gets no box (its geometry is not
+        loaded) and says so instead of failing the listing."""
         asm = self._require_assembly()
-        comps = [self._component_entry(c) for c in self._components(asm)]
+        comps = [self._component_entry(c, boxes) for c in self._components(asm)]
         return {"ok": True, "count": len(comps), "components": comps,
                 "mates": [self._mate_entry(mate) for mate in self._mates()]}
 
@@ -5977,7 +6160,7 @@ class SolidWorksSession:
         """Stepping a joint while a mate is broken lets the parts it should hold
         drift: a concentric mate on a hole that was made again held nothing,
         and a part slid off its axis through the next one."""
-        self._model.ForceRebuild3(False)
+        self._rebuild_changes(self._model)
         broken = [f"{mate.Name} ({trouble['cause']})" for mate in self._mates()
                   if (trouble := self._mate_trouble(mate)) and not trouble["warning"]]
         if broken:
@@ -6243,9 +6426,12 @@ class SolidWorksSession:
                 raise SolidWorksError(f"A {key} mate takes planar faces; {comp.Name2}:{selector} is not planar.")
 
     def _mates(self) -> list:
-        """The assembly's mates (the MateGroup's sub-features), in tree order."""
+        """The assembly's mates (the MateGroup's sub-features), in tree order.
+
+        Mate folders sit among them as FtrFolder features (with their mates
+        listed flat after them), but are no mates: IMate2 calls on them fail."""
         return [mate for feat in self._iter_features() if feat.GetTypeName2() == "MateGroup"
-                for mate in self._sub_features(feat)]
+                for mate in self._sub_features(feat) if mate.GetTypeName2() != "FtrFolder"]
 
     def _undo_mate(self, asm, mates_before: set, placements: list) -> None:
         """Delete the mates added since mates_before and put the components back,
@@ -6407,15 +6593,22 @@ class SolidWorksSession:
 
     # --- interference ---------------------------------------------------------
 
-    def check_interference(self) -> dict:
+    def check_interference(self, components: list | None = None) -> dict:
         """Find components whose solids overlap; volumes in mm^3, per pair.
 
         Touching faces are NOT an interference (a bed standing on the floor is
         fine); only real overlapping material counts. SolidWorks reports each
         disjoint overlapping lump separately, so the lumps are summed per
         component pair and counted as `regions`.
+
+        components: names or paths ('Leg-1', 'Leg-1/Knee-1') to check among
+        themselves only. The whole of a large assembly took 70 s; a few of its
+        components take a fraction of that.
         """
         asm = self._require_assembly()
+        chosen = [self._component_by_name(asm, name) for name in components or ()]
+        if components is not None and len(chosen) < 2:
+            raise SolidWorksError("check_interference(components=...) needs at least two components.")
         manager = binding.wrap(asm.InterferenceDetectionManager,
                                self._mod.IInterferenceDetectionMgr)
         if manager is None:
@@ -6423,6 +6616,14 @@ class SolidWorksSession:
         manager.TreatCoincidenceAsInterference = False
         manager.TreatSubAssembliesAsComponents = True
         manager.IncludeMultibodyPartInterferences = False
+        if chosen:
+            manager.UseTransform = False
+            listed = win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH,
+                                             [c._oleobj_ for c in chosen])
+            if not manager.SetComponentsAndTransforms(listed, None):
+                manager.Done()
+                raise SolidWorksError("SolidWorks would not limit the interference check to "
+                                      f"{', '.join(c.Name2 for c in chosen)}.")
         pairs = {}
         try:
             found = manager.GetInterferences()
@@ -6522,8 +6723,37 @@ class SolidWorksSession:
     def _distance_between(self, first, second) -> dict:
         """The smallest distance between the parts of the two: SolidWorks would
         not measure to a sub-assembly as a whole."""
-        distance = min(self._measured_apart(a, b) for a in self._solid_parts(first) for b in self._solid_parts(second))
+        pairs = self._pairs_nearest_first(self._solid_parts(first), self._solid_parts(second))
+        distance = None
+        for box_gap_mm, a, b in pairs:
+            if distance is not None and mm_to_m(box_gap_mm) >= distance:
+                break  # no pair left can come closer than this: their boxes are farther apart
+            measured = self._measured_apart(a, b)
+            distance = measured if distance is None else min(distance, measured)
+            if distance == 0.0:
+                break
+        if distance is None:
+            raise SolidWorksError(f"'{first.Name2}' or '{second.Name2}' has no solid body to measure.")
         return {"ok": True, "between": [first.Name2, second.Name2], "distance_mm": round(m_to_mm(distance), 4)}
+
+    def _pairs_nearest_first(self, firsts, seconds) -> list:
+        """(gap between their boxes in mm, a, b) for every pair of parts, the
+        pairs whose boxes lie closest first. Two parts are never nearer than
+        their boxes, so measuring in this order can stop at the first pair whose
+        boxes lie farther apart than the nearest distance measured: between two
+        sub-assemblies of 50 parts, a few IMeasure calls instead of 2500."""
+        boxed_a = [(part, self._part_box(part)) for part in firsts]
+        boxed_b = [(part, self._part_box(part)) for part in seconds]
+        pairs = [(self._box_gap_mm(box_a, box_b), a, b)
+                 for a, box_a in boxed_a for b, box_b in boxed_b if box_a and box_b]
+        return sorted(pairs, key=lambda pair: pair[0])
+
+    @staticmethod
+    def _box_gap_mm(a, b) -> float:
+        """The gap between two boxes (min_mm / max_mm), 0 where they overlap,
+        less 1 um so that rounding cannot cut a pair off; pure, unit-tested."""
+        gaps = [max(0.0, b["min_mm"][i] - a["max_mm"][i], a["min_mm"][i] - b["max_mm"][i]) for i in range(3)]
+        return max(0.0, math.hypot(*gaps) - 1e-3)
 
     def _measured_apart(self, first, second) -> float:
         """IMeasure between two part components, in m."""

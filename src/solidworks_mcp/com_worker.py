@@ -29,12 +29,17 @@ import threading
 
 import pythoncom
 
+from . import dialogs
 from .errors import SolidWorksError
 
 # Most SolidWorks API calls finish in well under a second; a generous ceiling
 # turns an unattended hang (e.g. an unsuppressed modal dialog) into a readable
 # error instead of an infinite wait that wedges the whole server.
 DEFAULT_CALL_TIMEOUT_S = 120.0
+# While a call runs, SolidWorks' windows are checked this often; a modal dialog
+# that stays up DIALOG_GRACE_S fails the call with the dialog's text and buttons.
+DIALOG_POLL_S = 0.5
+DIALOG_GRACE_S = 2.0
 
 
 class ComWorker:
@@ -42,8 +47,11 @@ class ComWorker:
 
     _STOP = object()
 
-    def __init__(self, call_timeout_s: float = DEFAULT_CALL_TIMEOUT_S) -> None:
+    def __init__(self, call_timeout_s: float = DEFAULT_CALL_TIMEOUT_S, pid=None) -> None:
         self._call_timeout_s = call_timeout_s
+        self._pid = pid  # () -> SolidWorks' process id, for the dialog watch
+        self.pending = None  # a job left running when its call returned early
+        self.pending_dialogs = []
         self._queue: "queue.Queue" = queue.Queue()
         self._ready = threading.Event()
         self._shutting_down = False
@@ -83,15 +91,55 @@ class ComWorker:
         cannot force-abort it, so we raise a clear, actionable error rather than
         hang forever. The job, if not yet started, is skipped when dequeued.
         """
-        fut = self.submit(fn)
-        try:
-            return await asyncio.wait_for(asyncio.wrap_future(fut), self._call_timeout_s)
-        except asyncio.TimeoutError:
+        if self.pending is not None and self.pending.done():
+            self.pending = None  # finished on its own after its call returned
+        if self.pending is not None:
+            held = dialogs.describe(self.pending_dialogs) if self.pending_dialogs else "no dialog seen"
             raise SolidWorksError(
-                f"SolidWorks did not respond within {self._call_timeout_s:.0f}s. "
-                "A modal dialog is probably open in SolidWorks. "
-                "Close any dialogs; restart the server if it keeps hanging."
-            )
+                "An earlier call is still on hold in SolidWorks "
+                f"({held}). Answer it with answer_dialog(button), or wait for it with answer_dialog(wait_s=...).")
+        fut = self.submit(fn)
+        return await self.wait(fut, self._call_timeout_s)
+
+    async def wait(self, fut, timeout_s):
+        """Await a submitted job. While it runs, watch SolidWorks for a modal
+        dialog: a call blocked on one fails within DIALOG_GRACE_S, naming the
+        dialog and its buttons, instead of after the whole timeout. The job
+        stays pending (`pending`), to finish once the dialog is answered."""
+        waiting = asyncio.wrap_future(fut)
+        loop_time = asyncio.get_running_loop().time
+        began, blocked_since = loop_time(), None
+        while True:
+            done, _ = await asyncio.wait({waiting}, timeout=DIALOG_POLL_S)
+            if done:
+                if self.pending is fut:
+                    self.pending = None
+                return waiting.result()
+            now = loop_time()
+            blocking = [d for d in self._dialogs() if d["blocking"]]
+            if blocking:
+                blocked_since = blocked_since or now
+                if now - blocked_since >= DIALOG_GRACE_S:
+                    self.pending = fut
+                    self.pending_dialogs = blocking
+                    raise SolidWorksError(
+                        "SolidWorks is waiting on a dialog, so the call is on hold: "
+                        f"{dialogs.describe(blocking)}. Answer it with answer_dialog(button); "
+                        "the call then finishes and answer_dialog returns its result.")
+            else:
+                blocked_since = None
+            if now - began >= timeout_s:
+                self.pending, self.pending_dialogs = fut, []
+                raise SolidWorksError(
+                    f"SolidWorks did not respond within {timeout_s:.0f}s and shows no modal dialog: "
+                    "it is still working (a large rebuild or open?). The call keeps running; "
+                    "answer_dialog(wait_s=...) waits for it, or restart the server if it never finishes.")
+
+    def _dialogs(self):
+        try:
+            return dialogs.find(self._pid() if self._pid else None)
+        except Exception:  # noqa: BLE001 - watching must never break a call
+            return []
 
     def shutdown(self) -> None:
         self._shutting_down = True

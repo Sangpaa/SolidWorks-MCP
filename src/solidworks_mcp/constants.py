@@ -222,6 +222,7 @@ SW_ADD_MATE_NO_ERROR = 1
 # component holds no material; a lightweight one has its geometry unloaded.
 SW_COMPONENT_SUPPRESSED = 0
 SW_COMPONENT_LIGHTWEIGHT_STATES = {1, 4}
+SW_COMPONENT_FULLY_RESOLVED = 2  # swComponentFullyResolved
 
 # swUserPreferenceToggle_e
 SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE = 10

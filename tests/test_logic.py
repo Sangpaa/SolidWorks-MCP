@@ -518,19 +518,35 @@ class _FakePart:
     def GetChildren(self):
         return ()
 
+    resolves = True  # whether SetSuppression2 takes
+
     def GetSuppression2(self):
         return self._state
+
+    def SetSuppression2(self, state):
+        self.requested = state
+        if self.resolves:
+            self._state = state
 
     def GetBodies2(self, body_type):
         return None  # lightweight or suppressed: no geometry loaded
 
 
 @pytest.mark.parametrize("state", [1, 4])  # swComponentLightweight, swComponentFullyLightweight
-def test_a_lightweight_component_is_not_measured_as_empty(s, state):
+def test_a_lightweight_component_is_resolved_before_it_is_measured(s, state):
     """Its geometry is not loaded, so it has no bodies: skipping it would
-    shrink the assembly's box without a word."""
-    with pytest.raises(SolidWorksError, match="'Arm-1' is lightweight"):
-        s._component_box(_FakePart(state))
+    shrink the assembly's box without a word. It is resolved first."""
+    part = _FakePart(state)
+    assert s._solid_parts(part) == [part]
+    assert part.requested == 2  # swComponentFullyResolved
+
+
+@pytest.mark.parametrize("state", [1, 4])
+def test_a_lightweight_component_that_will_not_resolve_is_not_measured_as_empty(s, state):
+    part = _FakePart(state)
+    part.resolves = False
+    with pytest.raises(SolidWorksError, match="'Arm-1' is lightweight and would not resolve"):
+        s._component_box(part)
 
 
 def test_a_suppressed_component_has_no_box(s):
@@ -612,6 +628,9 @@ def test_an_angle_dimension_is_written_in_radians():
 # --- MCP wiring ---------------------------------------------------------------
 
 
+_OFF_COM_TOOLS = {"list_dialogs", "answer_dialog"}
+
+
 def _tool_delegations():
     """Every MCP tool as (tool name, its parameter names, the _call arguments).
 
@@ -625,8 +644,13 @@ def _tool_delegations():
     for node in ast.parse(source).body:
         if not isinstance(node, ast.AsyncFunctionDef) or not node.decorator_list:
             continue
-        call = next(n for n in ast.walk(node)
-                    if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_call")
+        call = next((n for n in ast.walk(node)
+                     if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_call"), None)
+        if call is None:
+            # list_dialogs / answer_dialog read and press SolidWorks' windows over
+            # Win32, off the COM thread, so they work while a call is on hold
+            assert node.name in _OFF_COM_TOOLS, f"{node.name} does not go through _call"
+            continue
         target, *passed = call.args
         yield (node.name,
                [a.arg for a in node.args.args],

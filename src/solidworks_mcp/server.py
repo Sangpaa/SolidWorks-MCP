@@ -40,6 +40,8 @@ Pitfalls
 - Round polygon corners with corner_radii_mm (real sketch fillets; equal radii share one dimension). Other curves: revolves, splines, slots and holes.
 - add_mirror needs its plane where the copies land in material: add_box spans x 0..w, so mirror about offset_mm = w / 2, not x = 0.
 - SolidWorks' memory grows in long sessions: on a low-memory warning, save and restart SolidWorks (never during a run).
+- A modal dialog in SolidWorks holds every API call: the call fails within seconds naming the dialog and its buttons. Answer it with answer_dialog (list_dialogs shows what is open); the held call then finishes.
+- Work no tool covers (a large assembly's mates and errors, components inside sub-assemblies, custom checks): use run_python on this server's connection rather than a separate script. Its COM calls run ~25x faster and its variables persist between calls.
 
 Read the resource solidworks://guide for the full guide: recipes (holes, ribs, threads, patterns, assemblies), 3D printing, and reverse-engineering a part from a mesh.
 """
@@ -75,8 +77,8 @@ if sys.platform == "win32":
     from .com_worker import ComWorker
     from .session import SolidWorksSession
 
-    _worker = ComWorker()
     _session = SolidWorksSession()
+    _worker = ComWorker(pid=lambda: _session.pid)
     _COM_ERROR = pythoncom.com_error
 else:
     _worker = None
@@ -93,16 +95,84 @@ async def _call(fn, *args, **kwargs) -> dict:
         if _worker is None:
             return fn(*args, **kwargs)
         return await _worker.call(lambda: _session.run_guarded(fn, *args, **kwargs))
-    except SolidWorksError as exc:
+    except Exception as exc:  # noqa: BLE001 - never leak a stack trace to the agent
+        return _error(exc)
+
+
+def _error(exc) -> dict:
+    if isinstance(exc, SolidWorksError):
         return {"ok": False, "error": str(exc)}
-    except _COM_ERROR as exc:
+    if isinstance(exc, _COM_ERROR):
         # Extract the human-readable description if SolidWorks supplied one;
         # raw HRESULT tuples are useless as a correction-loop signal.
         info = getattr(exc, "excepinfo", None)
         desc = info[2] if info and len(info) > 2 and info[2] else getattr(exc, "strerror", None)
         return {"ok": False, "error": f"SolidWorks COM error: {desc or exc}"}
-    except Exception as exc:  # noqa: BLE001 - never leak a stack trace to the agent
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _dialog_rows(found) -> list:
+    return [{k: d[k] for k in ("hwnd", "title", "text", "buttons", "blocking")} for d in found]
+
+
+@mcp.tool()
+async def run_python(code: str) -> dict:
+    """Run Python on the server's own SolidWorks connection, for work no tool covers.
+
+    Predefined: sw (ISldWorks), model (current/active document, IModelDoc2),
+    mod (interfaces: wrap(obj, mod.IAssemblyDoc), mod.IComponent2, mod.IFeature,
+    mod.IMate2, ...), wrap, session, math, np. Variables persist between calls:
+    build a component map or face cache once and reuse it. COM runs with
+    CommandInProgress set, ~25x faster than a separate script. Returns the
+    final expression's value (or `result`) and printed output; a failure
+    returns the traceback. Nothing is rolled back. A modal dialog fails the
+    call within seconds naming it: see answer_dialog.
+    """
+    return await _call(_session.run_python, code)
+
+
+@mcp.tool()
+async def list_dialogs() -> dict:
+    """The dialogs SolidWorks shows now: title, text, buttons, and `blocking`
+    (a modal one that holds every API call). Works while a call is on hold.
+
+    A call that meets a modal dialog fails within seconds naming it; answer it
+    with answer_dialog. `call_on_hold` tells whether such a call still waits.
+    """
+    if _worker is None:
+        return {"ok": False, "error": "SolidWorks MCP only works on Windows."}
+    from . import dialogs
+    held = _worker.pending is not None and not _worker.pending.done()
+    return {"ok": True, "dialogs": _dialog_rows(dialogs.find(_session.pid)), "call_on_hold": held}
+
+
+@mcp.tool()
+async def answer_dialog(button: str | None = None, hwnd: int | None = None, wait_s: float = 60.0) -> dict:
+    """Press `button` (its caption, e.g. 'OK', 'Close', "Don't Rebuild", '재생성 안 함')
+    on a SolidWorks dialog, then wait up to wait_s for the call that was on hold
+    and return its result. hwnd (from list_dialogs) picks one of several
+    dialogs. Without button it only waits for the call on hold.
+    """
+    if _worker is None:
+        return {"ok": False, "error": "SolidWorks MCP only works on Windows."}
+    import asyncio
+    from . import dialogs
+    pressed = None
+    if button:
+        try:
+            pressed = await asyncio.to_thread(dialogs.click, _session.pid, button, hwnd)
+        except LookupError as exc:
+            return {"ok": False, "error": str(exc)}
+        pressed = {"title": pressed["title"], "text": pressed["text"], "button": button,
+                   "closed": pressed.get("closed")}
+    fut = _worker.pending
+    if fut is None:
+        return {"ok": True, "pressed": pressed, "call_on_hold": False}
+    try:
+        result = await _worker.wait(fut, wait_s)
+    except Exception as exc:  # noqa: BLE001
+        return {**_error(exc), "pressed": pressed}
+    return {"ok": True, "pressed": pressed, "held_call_result": result}
 
 
 @mcp.tool()
@@ -1103,15 +1173,17 @@ async def insert_component(path: str, x_mm: float = 0.0, y_mm: float = 0.0,
 
 
 @mcp.tool()
-async def list_components() -> dict:
-    """List the assembly's components (name, path, fixed, position, rotation, bounding box) and mates.
+async def list_components(boxes: bool = True) -> dict:
+    """List the assembly's components (name, path, fixed, state, hidden, position, rotation, bounding box) and mates.
 
     Positions are in mm and rotations in degrees, both in assembly coordinates;
     the bounding box of each component is in assembly coordinates too. Each
     mate gives its name, SolidWorks type, the dimension of a distance or angle
-    mate, and an error when SolidWorks flags it.
+    mate, and an error when SolidWorks flags it. state is resolved,
+    lightweight or suppressed; a lightweight component gets no box.
+    boxes=False skips the boxes, the slow part in a large assembly.
     """
-    return await _call(_session.list_components)
+    return await _call(_session.list_components, boxes)
 
 
 @mcp.tool()
@@ -1159,13 +1231,15 @@ async def add_mate(comp_a: str, face_a: str, comp_b: str, face_b: str,
 
 
 @mcp.tool()
-async def check_interference() -> dict:
+async def check_interference(components: list[str] | None = None) -> dict:
     """Report component pairs whose solids overlap, with the volume in mm^3.
 
     Touching faces do not count (a bed standing on the floor is fine); only real
     overlapping material does. count == 0 means the assembly is clash-free.
+    components (names or paths like 'Leg-1/Knee-1') checks only those among
+    themselves: much faster than the whole of a large assembly.
     """
-    return await _call(_session.check_interference)
+    return await _call(_session.check_interference, components)
 
 
 @mcp.tool()

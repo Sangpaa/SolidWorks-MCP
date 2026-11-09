@@ -124,6 +124,9 @@ may still change. See [CHANGELOG.md](https://github.com/hjbaard/SolidWorks-MCP/b
   makepy typelib wrappers under your temp `gen_py` folder. Let it finish; if it gets
   into a bad state, delete the `gen_py` cache and retry. Early binding is mandatory on
   this build (see [Architecture](#architecture)).
+- **"SolidWorks is waiting on a dialog"**: a modal dialog holds the call.
+  `list_dialogs` shows it; `answer_dialog('<button>')` presses a button and returns
+  the held call's result. You can also answer it in SolidWorks yourself.
 - **A feature returns `{ok: false, error: ...}`** — that is by design: every tool
   fails loud with a readable message rather than silently producing wrong
   geometry. Read the message; it names the likely cause.
@@ -263,18 +266,33 @@ The server speaks MCP over **stdio**.
 | `new_assembly` | Create a new empty assembly (becomes the current document) |
 | `open_assembly(path)` / `save_assembly(path)` | Open / save a native `.sldasm`; `open_assembly` also imports STEP, IGES and Parasolid assemblies, parts as components in place |
 | `insert_component(path, x_mm, y_mm, z_mm, fixed)` | Insert a part, or a `.sldasm` as a sub-assembly, with its **origin** at (x, y, z); the first component is fixed by default |
-| `list_components` | Name, path, fixed, position, rotation and bounding box of every component (its own extent, also when turned), and the mates with their dimensions and errors |
+| `list_components(boxes)` | Name, path, fixed, state (resolved / lightweight / suppressed), hidden, position, rotation and bounding box of every component (its own extent, also when turned), and the mates with their dimensions and errors; `boxes=False` skips the boxes, the slow part in a large assembly |
 | `delete_component(component)` | Remove a component from the assembly, with its mates |
 | `set_component_transform(name, x_mm, y_mm, z_mm, rx_deg, ry_deg, rz_deg)` | Move/rotate a component; the transform is read back and verified |
 | `add_mate(comp_a, face_a, comp_b, face_b, mate_type, distance_mm, angle_deg, flip)` | Mate two faces (by direction, or `#index` from `list_faces`): `coincident`, `distance`, `parallel`, `perpendicular`, `angle`, or `concentric` between cylinders — measured back afterwards; a refused mate is removed. A distance or angle mate returns its dimension: a joint angle as one number |
 | `check_motion(dimension_name, values, distances)` | Step a joint through its range: overlapping pairs and chosen distances per step, the smallest distance and where it occurs, the components that moved |
 | `swept_region(component, dimension, values, heights_mm, axis, margin_mm, tolerance_mm, frame)` | What a component covers in a plane over a joint's range: its outline, with a margin, in the coordinates of the part to cut from |
 | `delete_mate(name)` / `suppress_mate(name, suppress)` | Delete a mate, or suppress it (and bring it back) |
-| `check_interference` | Component pairs whose solids overlap, with the volume in mm³ (touching faces don't count) |
+| `check_interference(components)` | Component pairs whose solids overlap, with the volume in mm³ (touching faces don't count); `components` checks only those among themselves, much faster in a large assembly |
 | `measure_distance(component_a, component_b, point_mm, axis_mm)` | Smallest distance between two components, to a point (with the nearest point, and whether the point is in the material), or to an axis |
 | `get_assembly_bounding_box` | Tight bounding box of the whole assembly (min/max/size, mm) |
 
-`export` and `screenshot` work on assemblies too.
+`export` and `screenshot` work on assemblies too. Measuring tools resolve a
+lightweight component before they measure it.
+
+### Session tools
+
+| Tool | Purpose |
+|---|---|
+| `run_python(code)` | Run Python on the server's own SolidWorks connection, for work no tool covers (a large assembly's mates and errors, components inside sub-assemblies, custom checks). `sw`, `model`, `mod`, `wrap` are predefined. Variables persist between calls. COM runs with CommandInProgress set, about 25x faster than a separate script. Returns the last expression's value and what was printed |
+| `list_dialogs` | The dialogs SolidWorks shows: title, text, buttons, and whether one is modal and holds every call. Works while a call is on hold |
+| `answer_dialog(button, hwnd, wait_s)` | Press a dialog's button by its caption, then return the result of the call it held |
+
+A modal dialog in SolidWorks blocks every API call until someone answers it: a
+rebuild prompt, a missing-reference question, a message box. The server watches
+SolidWorks' windows while a call runs. A call held this way fails within about
+2 s, naming the dialog and its buttons, instead of waiting out the 120 s timeout.
+Calls made meanwhile are refused at once, so they do not queue up behind it.
 
 Faces are selected by direction in the component's **own** frame (`+x`, `-z`, …),
 so a selector keeps meaning the same face however the component is turned. Add

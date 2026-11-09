@@ -59,7 +59,48 @@ def _load_module(revision):
             f"Could not load or generate the SolidWorks type library wrappers (version {major}). "
             "Is SolidWorks installed correctly?"
         )
+    _speed_up_returns(mod)
     return mod
+
+
+def _speed_up_returns(mod):
+    """Make the generated wrappers wrap returned objects without extra round trips.
+
+    The generated methods pass every returned object to win32com's Dispatch.
+    Without a result CLSID (methods typed as plain IDispatch, e.g.
+    IModelDoc2.FirstFeature, IFeature.GetNextFeature) it asks the object for
+    its type info twice. SolidWorks fails both calls ('Invalid index') and
+    wraps the object late-bound with no type info. Each failed call is a
+    cross-process round trip: about 10 ms per returned object outside
+    CommandInProgress (measured on SOLIDWORKS 2021), several times the cost of
+    the call itself.
+
+    The replacement gives the same result without asking: a typed result goes
+    straight to its generated class, an untyped one to a dumb late-bound
+    dispatch, which is what win32com produced anyway once type info failed.
+    """
+    from win32com.client import dynamic
+
+    classes = getattr(mod, "CLSIDToClassMap", None)
+    if classes is None:
+        return  # not a makepy module (a stand-in in tests): leave it alone
+    slow = win32com.client.Dispatch
+
+    def fast_dispatch(dispatch, userName=None, resultCLSID=None, typeinfo=None,
+                      clsctx=pythoncom.CLSCTX_SERVER):
+        if not isinstance(dispatch, _PyIDispatch):
+            return slow(dispatch, userName, resultCLSID, typeinfo, clsctx)
+        if resultCLSID is not None:
+            klass = classes.get(str(resultCLSID))
+            if klass is not None:
+                return klass(dispatch)
+            return slow(dispatch, userName, resultCLSID, typeinfo, clsctx)
+        return dynamic.DumbDispatch(dispatch, userName)
+
+    mod.Dispatch = fast_dispatch
+
+
+_PyIDispatch = pythoncom.TypeIIDs[pythoncom.IID_IDispatch]
 
 
 def wrap(obj, cls):
@@ -70,6 +111,8 @@ def wrap(obj, cls):
     """
     if obj is None:
         return None
+    if type(obj) is cls:
+        return obj  # already this interface: skip the QueryInterface of a re-wrap
     oleobj = getattr(obj, "_oleobj_", obj)
     return cls(oleobj)
 

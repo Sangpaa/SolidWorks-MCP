@@ -3,6 +3,54 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- A modal dialog in SolidWorks no longer stalls a call until the 120 s
+  timeout. While a call runs, the server watches SolidWorks' windows over
+  Win32. A call held by a modal dialog fails within about 2 s, naming the
+  dialog's title, text and buttons. Calls made meanwhile are refused at
+  once, so they do not queue up behind it.
+- `list_dialogs` shows SolidWorks' open dialogs. `answer_dialog(button)`
+  presses one and returns the result of the call it held. Neither tool uses
+  COM, so both work while the COM thread is blocked.
+- `run_python` runs code on the server's own SolidWorks connection, for
+  work no tool covers (mate errors, components inside sub-assemblies, custom
+  checks). Its variables persist between calls. Its COM calls run with
+  CommandInProgress, about 25x faster than in a separate script.
+
+### Changed
+- Faster tool calls. Read-only tools went from about 0.45 s to 0.03–0.15 s
+  on a small part (`get_bounding_box` 448 → 30 ms, `list_faces` 474 → 59 ms).
+  Modelling tools are about 25% faster (`add_box` 2.0 → 1.5 s).
+  - The generated wrappers no longer ask SolidWorks for type info on every
+    object it returns. SolidWorks fails that call anyway; each attempt cost
+    a round trip of about 10 ms.
+  - Re-wrapping an object as the interface it already has skips the
+    QueryInterface call.
+  - Read-only tools skip the history snapshot taken for rolling back a
+    failed call.
+  - The snapshot itself now runs after CommandInProgress is set.
+- Large assemblies (measured on 2000 components, 212 mates):
+  - Setting a dimension in an assembly (a joint angle in `set_dimension` or
+    `check_motion`) rebuilds with EditRebuild3 instead of ForceRebuild3:
+    0.7 s instead of 20 s.
+  - `measure_distance` between two sub-assemblies measures their parts
+    nearest boxes first. It stops once no pair can come closer, so a few
+    IMeasure calls replace one per pair of parts.
+  - Tight boxes find each side's extreme among only the bodies whose loose
+    box reaches that far. `get_assembly_bounding_box` went from 24 s to 18 s
+    with the same box.
+  - `check_interference(components=[...])` checks only those components
+    among themselves. The whole assembly took 70 s.
+  - `list_components(boxes=False)` lists components and mates without
+    boxes: 2.9 s.
+- `list_components` gives each component's `state` (resolved / lightweight
+  / suppressed) and whether it is `hidden`.
+- Measuring tools resolve a lightweight component first instead of failing.
+  `list_components` gives a lightweight component no box rather than
+  failing the whole listing.
+
 ## [0.16.1] — 2026-10-15
 
 ### Changed
