@@ -628,7 +628,7 @@ def test_an_angle_dimension_is_written_in_radians():
 # --- MCP wiring ---------------------------------------------------------------
 
 
-_OFF_COM_TOOLS = {"list_dialogs", "answer_dialog"}
+_OFF_COM_TOOLS = {"list_dialogs", "answer_dialog", "stop_python"}  # must answer while the COM thread is busy
 
 
 def _tool_delegations():
