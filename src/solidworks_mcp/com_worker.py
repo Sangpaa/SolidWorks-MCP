@@ -24,12 +24,14 @@ Design constraints to be aware of:
 
 import asyncio
 import concurrent.futures
+import os
 import queue
+import sys
 import threading
 
 import pythoncom
 
-from . import dialogs
+from . import dialogs, procinfo
 from .errors import SolidWorksError
 
 # Most SolidWorks API calls finish in well under a second; a generous ceiling
@@ -40,6 +42,10 @@ DEFAULT_CALL_TIMEOUT_S = 120.0
 # that stays up DIALOG_GRACE_S fails the call with the dialog's text and buttons.
 DIALOG_POLL_S = 0.5
 DIALOG_GRACE_S = 2.0
+# SolidWorks counts as working on a call when it used at least this share of
+# one core while the call waited; below it, it sat idle.
+SW_BUSY_CPU_SHARE = 0.05
+SCRIPT_FILENAME = "<run_python>"
 
 
 class ComWorker:
@@ -55,6 +61,7 @@ class ComWorker:
         self._queue: "queue.Queue" = queue.Queue()
         self._ready = threading.Event()
         self._shutting_down = False
+        self._busy = False  # running a job (not waiting on the queue)
         self._thread = threading.Thread(target=self._run, name="solidworks-com", daemon=True)
         self._thread.start()
         self._ready.wait()  # block until the apartment is initialised
@@ -70,10 +77,13 @@ class ComWorker:
                 fn, fut = job
                 if not fut.set_running_or_notify_cancel():
                     continue  # awaiter timed out / gave up before we started this job
+                self._busy = True
                 try:
                     fut.set_result(fn())
                 except BaseException as exc:  # noqa: BLE001 - relay to the caller
                     fut.set_exception(exc)
+                finally:
+                    self._busy = False
         finally:
             pythoncom.CoUninitialize()
 
@@ -109,6 +119,8 @@ class ComWorker:
         waiting = asyncio.wrap_future(fut)
         loop_time = asyncio.get_running_loop().time
         began, blocked_since = loop_time(), None
+        sw_cpu_began = self._sw_cpu()
+        samples = []  # where the COM thread was at each poll
         while True:
             done, _ = await asyncio.wait({waiting}, timeout=DIALOG_POLL_S)
             if done:
@@ -116,6 +128,7 @@ class ComWorker:
                     self.pending = None
                 return waiting.result()
             now = loop_time()
+            samples.append(self.where())
             blocking = [d for d in self._dialogs() if d["blocking"]]
             if blocking:
                 blocked_since = blocked_since or now
@@ -130,10 +143,64 @@ class ComWorker:
                 blocked_since = None
             if now - began >= timeout_s:
                 self.pending, self.pending_dialogs = fut, []
-                raise SolidWorksError(
-                    f"SolidWorks did not respond within {timeout_s:.0f}s and shows no modal dialog: "
-                    "it is still working (a large rebuild or open?). The call keeps running; "
-                    "answer_dialog(wait_s=...) waits for it, or restart the server if it never finishes.")
+                raise SolidWorksError(self._timeout_message(timeout_s, now - began, sw_cpu_began, samples))
+
+    # --- what a call that outlived its timeout is doing -----------------------
+
+    def _sw_cpu(self):
+        try:
+            return procinfo.cpu_seconds(self._pid() if self._pid else None)
+        except Exception:  # noqa: BLE001 - diagnostics only
+            return None
+
+    def where(self):
+        """Where the COM thread is now: ('script', line) inside run_python's own
+        code, ('com', line) inside a COM call (line: the script line that made
+        it, if any), ('python', None) elsewhere in the server, or None when idle."""
+        frame = sys._current_frames().get(self._thread.ident)
+        if frame is None or not self._busy:
+            return None
+        innermost, script_line = frame, None
+        while frame is not None:
+            if frame.f_code.co_filename == SCRIPT_FILENAME and script_line is None:
+                script_line = frame.f_lineno
+            frame = frame.f_back
+        name = os.path.normcase(innermost.f_code.co_filename)
+        in_com = ("win32com" in name or "pythoncom" in name or "gen_py" in name
+                  or innermost.f_code.co_name in ("InvokeTypes", "_ApplyTypes_", "Invoke"))
+        if in_com:
+            return "com", script_line
+        return ("script", script_line) if script_line is not None else ("python", None)
+
+    def _timeout_message(self, timeout_s, waited_s, sw_cpu_began, samples=()) -> str:
+        """Say who is working: SolidWorks, the run_python script, or nobody.
+
+        The COM thread's place is sampled at every poll; a script that loops over
+        COM calls is in a COM call at some samples and in its own code at others,
+        so the shares, not the last sample, decide."""
+        sw_cpu_now = self._sw_cpu()
+        used = None if sw_cpu_began is None or sw_cpu_now is None else max(0.0, sw_cpu_now - sw_cpu_began)
+        cpu = "" if used is None else f" SolidWorks used {used:.1f} s of CPU in the {waited_s:.0f} s waited."
+        seen = [p for p in samples if p] or [p for p in [self.where()] if p]
+        share = {kind: sum(p[0] == kind for p in seen) / len(seen) for kind in ("script", "com", "python")} if seen else {}
+        lines = sorted({p[1] for p in seen if p[1] is not None})
+        at = f" (line {lines[-1]})" if len(lines) == 1 else (f" (lines {lines[0]}..{lines[-1]})" if lines else "")
+        sw_idle = used is not None and used < SW_BUSY_CPU_SHARE * waited_s
+        stop = "stop_python stops a script; else restart the server."
+        if share.get("script", 0) >= 0.5 or (share.get("script", 0) > 0 and sw_idle):
+            return (f"The call did not finish within {timeout_s:.0f}s, but SolidWorks is not the one working: "
+                    f"the server is running the run_python script{at} in Python "
+                    f"({share['script']:.0%} of the samples).{cpu} A loop that never ends? {stop}")
+        if share.get("python", 0) >= 0.5:
+            return (f"The call did not finish within {timeout_s:.0f}s: the server is busy in its own Python code, "
+                    f"not waiting on SolidWorks.{cpu} Restart the server if it never finishes.")
+        if sw_idle:
+            return (f"The call is waiting on SolidWorks{at}, which did not respond within {timeout_s:.0f}s, "
+                    f"shows no modal dialog and is idle:{cpu} it may be hung. answer_dialog(wait_s=...) "
+                    "keeps waiting; restart SolidWorks if it stays idle.")
+        return (f"SolidWorks did not respond within {timeout_s:.0f}s{at} and shows no modal dialog: "
+                f"it is still working (a large rebuild or open?).{cpu} The call keeps running; "
+                "answer_dialog(wait_s=...) waits for it, or restart the server if it never finishes.")
 
     def _dialogs(self):
         try:

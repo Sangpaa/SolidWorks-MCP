@@ -116,19 +116,39 @@ def _dialog_rows(found) -> list:
 
 
 @mcp.tool()
-async def run_python(code: str) -> dict:
+async def run_python(code: str, time_limit_s: float = 600, memory_limit_mb: float = 4096) -> dict:
     """Run Python on the server's own SolidWorks connection, for work no tool covers.
 
     Predefined: sw (ISldWorks), model (current/active document, IModelDoc2),
     mod (interfaces: wrap(obj, mod.IAssemblyDoc), mod.IComponent2, mod.IFeature,
     mod.IMate2, ...), wrap, session, math, np. Variables persist between calls:
-    build a component map or face cache once and reuse it. COM runs with
-    CommandInProgress set, ~25x faster than a separate script. Returns the
-    final expression's value (or `result`) and printed output; a failure
-    returns the traceback. Nothing is rolled back. A modal dialog fails the
-    call within seconds naming it: see answer_dialog.
+    build a component map or face cache once and reuse it (cleared when
+    SolidWorks was restarted). COM runs with CommandInProgress set, ~25x faster
+    than a separate script. Returns the final expression's value (or `result`)
+    and printed output; a failure returns the traceback. Nothing is rolled
+    back. A modal dialog fails the call within seconds naming it: see
+    answer_dialog.
+
+    The script stops with an error naming its line when it runs longer than
+    time_limit_s, grows the server's memory by more than memory_limit_mb, or
+    on stop_python. Bound every loop over the feature tree or sub-features:
+    a loop that never ends holds every other tool.
     """
-    return await _call(_session.run_python, code)
+    return await _call(_session.run_python, code, time_limit_s, memory_limit_mb)
+
+
+@mcp.tool()
+async def stop_python() -> dict:
+    """Stop the run_python script that is running now, at its next line.
+
+    For a script that outlived its call (the call's error says the server,
+    not SolidWorks, is working). It does not wait on the busy COM thread. A
+    COM call that hangs inside SolidWorks is not interrupted.
+    """
+    try:
+        return _session.stop_python()
+    except Exception as exc:  # noqa: BLE001
+        return _error(exc)
 
 
 @mcp.tool()

@@ -15,7 +15,10 @@ import math
 import os
 import re
 import shutil
+import sys
 import tempfile
+import threading
+import time
 import uuid
 from xml.sax.saxutils import quoteattr
 
@@ -23,7 +26,7 @@ import pythoncom
 import win32com.client
 import win32gui
 
-from . import __version__, binding, free_sketch
+from . import __version__, binding, free_sketch, procinfo
 from .constants import (
     FEATURE_ERRORS,
     DRAWING_FORMATS,
@@ -146,6 +149,70 @@ from .sketch_constraints import MAX_DIMENSIONED_VERTICES, SketchDefiner
 from .units import deg_to_rad, m_to_mm, mm_to_m
 
 
+# run_python stops a script that runs longer than this, or that grows the
+# server's memory by more than this; both can be set per call.
+RUN_PYTHON_TIME_LIMIT_S = 600.0
+RUN_PYTHON_MEMORY_LIMIT_MB = 4096.0
+SCRIPT_FILENAME = "<run_python>"
+
+
+class ScriptStopped(Exception):
+    """A run_python script was stopped by its watch."""
+
+
+class _ScriptWatch:
+    """Stops a run_python script that runs away.
+
+    A trace function sees the lines of the script's own code (its filename is
+    SCRIPT_FILENAME) and nothing else, so library and COM code run at full
+    speed. Every CHECK_EVERY lines it checks the clock, the server's committed
+    memory and the stop flag, and raises ScriptStopped in the script's frame.
+    """
+
+    CHECK_EVERY = 200
+
+    def __init__(self, stop_flag, time_limit_s, memory_limit_mb):
+        self._stop = stop_flag
+        self._time_limit = time_limit_s
+        self._memory_limit = memory_limit_mb * 1024 * 1024 if memory_limit_mb else None
+        self._count = 0
+
+    def __enter__(self):
+        self._stop.clear()
+        self._began = time.monotonic()
+        self._memory_began = procinfo.private_bytes()
+        self._previous = sys.gettrace()
+        sys.settrace(self._trace_call)
+        return self
+
+    def __exit__(self, *exc):
+        sys.settrace(self._previous)
+        return False
+
+    def _trace_call(self, frame, event, arg):
+        return self._trace_line if frame.f_code.co_filename == SCRIPT_FILENAME else None
+
+    def _trace_line(self, frame, event, arg):
+        if event == "line":
+            self._count += 1
+            if self._count % self.CHECK_EVERY == 0 or self._stop.is_set():
+                self._check(frame.f_lineno)
+        return self._trace_line
+
+    def _check(self, line):
+        if self._stop.is_set():
+            raise ScriptStopped(f"stopped by stop_python at line {line}")
+        elapsed = time.monotonic() - self._began
+        if self._time_limit and elapsed > self._time_limit:
+            raise ScriptStopped(f"ran longer than {self._time_limit:g} s (time_limit_s); stopped at line {line}")
+        if self._memory_limit and self._memory_began is not None:
+            now = procinfo.private_bytes()
+            if now is not None and now - self._memory_began > self._memory_limit:
+                raise ScriptStopped(
+                    f"grew the server's memory by {(now - self._memory_began) / 2**20:.0f} MB "
+                    f"(memory_limit_mb {self._memory_limit / 2**20:.0f}); stopped at line {line}")
+
+
 def _jsonable(value, depth=0):
     """`value` as JSON-able data for a tool result: COM objects and other
     unknown types as their repr, sequences and dicts element by element."""
@@ -174,6 +241,7 @@ class SolidWorksSession:
         self._quiet_depth = 0  # inside _quiet_ui
         self._to_wake = []     # (document, [(object, property)]) to switch back on after it
         self.pid = None        # SolidWorks' process id: the dialog watch reads its windows
+        self._py_stop = threading.Event()  # set by stop_python from the event loop's thread
 
     # --- connection -----------------------------------------------------------
 
@@ -216,6 +284,9 @@ class SolidWorksSession:
         open_part returned a part that was already open behind another document,
         and would after any switch of window in SolidWorks itself.
         """
+        if self._model is None and self._sw is not None:
+            # a document opened in SolidWorks itself (or before a reconnect): work on the active one
+            self._model = binding.wrap(self._sw.ActiveDoc, self._mod.IModelDoc2)
         if self._model is None:
             raise SolidWorksError("No active document. Call 'new_part' or 'new_assembly' first.")
         title = self._model.GetTitle()
@@ -260,19 +331,26 @@ class SolidWorksSession:
 
     # --- scripting ------------------------------------------------------------
 
-    def run_python(self, code: str) -> dict:
+    def run_python(self, code: str, time_limit_s: float = None, memory_limit_mb: float = None) -> dict:
         """Run Python against the connected SolidWorks, on the COM thread.
 
         For work no tool covers (a large assembly's mates, error messages,
         components inside sub-assemblies, ...). The namespace persists between
-        calls, so caches built once (component maps, faces) are reused.
-        Predefined: sw (ISldWorks), model (the current document as IModelDoc2;
-        without one, SolidWorks' active document becomes current), mod (the generated interfaces: mod.IFeature,
-        mod.IComponent2, ...), wrap(obj, mod.IXxx), session, math; numpy as np
-        when installed. Calls run with CommandInProgress set (~25x faster COM)
-        and the view still. The value of a final expression, or of a variable
-        named `result`, is returned (JSON-able values as they are, else repr),
-        with what was printed.
+        calls, so caches built once (component maps, faces) are reused; it is
+        cleared when SolidWorks was restarted, since every COM object in it
+        belonged to the old one. Predefined: sw (ISldWorks), model (the current
+        document as IModelDoc2; without one, SolidWorks' active document becomes
+        current), mod (the generated interfaces: mod.IFeature, mod.IComponent2,
+        ...), wrap(obj, mod.IXxx), session, math; numpy as np when installed.
+        Calls run with CommandInProgress set (~25x faster COM) and the view
+        still. The value of a final expression, or of a variable named
+        `result`, is returned (JSON-able values as they are, else repr), with
+        what was printed.
+
+        The script's own lines are watched: it is stopped with an error naming
+        the line when it runs longer than time_limit_s, when the server's memory
+        grows by more than memory_limit_mb, or on stop_python. A single COM call
+        that hangs inside SolidWorks cannot be stopped this way.
         """
         import ast
         import io
@@ -282,38 +360,59 @@ class SolidWorksSession:
 
         sw = self._ensure()
         ns = self.__dict__.setdefault("_py_ns", {})
+        notes = []
+        if ns and ns.get("__sw_link__") is not sw:
+            ns.clear()  # SolidWorks was restarted: the old objects answer every call with an RPC error
+            notes.append("SolidWorks was reconnected since the last script: the namespace was cleared.")
         if not ns:
-            ns.update(sw=sw, mod=self._mod, wrap=binding.wrap, session=self, math=math,
-                      pythoncom=pythoncom)
+            ns.update(math=math, pythoncom=pythoncom)
             try:
                 import numpy
                 ns["np"] = numpy
             except ImportError:
                 pass
+        # refreshed on every call, so a reconnect never leaves a stale link behind
+        ns.update(sw=sw, mod=self._mod, wrap=binding.wrap, session=self, __sw_link__=sw)
         if self._model is None:
             # adopt SolidWorks' active document, so session helpers (session._mates(), ...) work on it
             self._model = binding.wrap(sw.ActiveDoc, self._mod.IModelDoc2)
         ns["model"] = self._model
         ns.pop("result", None)
-        tree = ast.parse(code, "<run_python>", "exec")
+        tree = ast.parse(code, SCRIPT_FILENAME, "exec")
         tail = None
         if tree.body and isinstance(tree.body[-1], ast.Expr):
             tail = ast.Expression(tree.body.pop().value)
         out = io.StringIO()
         value = None
+        watch = _ScriptWatch(self._py_stop,
+                             RUN_PYTHON_TIME_LIMIT_S if time_limit_s is None else float(time_limit_s),
+                             RUN_PYTHON_MEMORY_LIMIT_MB if memory_limit_mb is None else float(memory_limit_mb))
         try:
-            with redirect_stdout(out):
-                exec(compile(tree, "<run_python>", "exec"), ns)
+            with redirect_stdout(out), watch:
+                exec(compile(tree, SCRIPT_FILENAME, "exec"), ns)
                 if tail is not None:
-                    value = eval(compile(tail, "<run_python>", "eval"), ns)
+                    value = eval(compile(tail, SCRIPT_FILENAME, "eval"), ns)
                 elif "result" in ns:
                     value = ns["result"]
         except Exception as exc:  # noqa: BLE001 - the traceback is the answer
             frames = traceback.extract_tb(exc.__traceback__)[1:]  # from the script down, without run_python itself
+            frames = [f for f in frames if f.name not in ("_trace_line", "_check")]
             trace = "".join(traceback.format_list(frames) + traceback.format_exception_only(type(exc), exc))
-            return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
-                    "traceback": trace[-4000:], "stdout": out.getvalue()[-20000:]}
-        return {"ok": True, "result": _jsonable(value), "stdout": out.getvalue()[-20000:]}
+            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                      "traceback": trace[-4000:], "stdout": out.getvalue()[-20000:]}
+        else:
+            result = {"ok": True, "result": _jsonable(value), "stdout": out.getvalue()[-20000:]}
+        if notes:
+            result["notes"] = notes
+        return result
+
+    def stop_python(self) -> dict:
+        """Ask a running run_python script to stop at its next line.
+
+        Thread-safe: called from the event loop while the COM thread runs the
+        script. The flag is cleared when the next script starts."""
+        self._py_stop.set()
+        return {"ok": True, "stopping": True}
 
     # --- status ---------------------------------------------------------------
 
@@ -3997,6 +4096,21 @@ class SolidWorksSession:
                 raise
             self._sw = self._model = None
             self.connect()
+            return
+        self._forget_closed_model()
+
+    def _forget_closed_model(self) -> None:
+        """Drop the current document when it was closed (in SolidWorks, or by a
+        script): its object then answers every call with 'disconnected', which
+        failed even open_part. The next tool adopts the active document."""
+        if self._model is None:
+            return
+        try:
+            self._model.GetTitle()
+        except pythoncom.com_error as exc:
+            if exc.hresult not in self._GONE_HRESULTS:
+                raise
+            self._model = None
 
     @contextlib.contextmanager
     def _quiet_ui(self):

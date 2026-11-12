@@ -5,6 +5,31 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed (runaway scripts and restarts)
+- A `run_python` script that never ends no longer holds the server forever.
+  Its own lines are watched (library and COM code are not traced): it stops
+  with an error naming the line after `time_limit_s` (default 600), when the
+  server's memory grows by more than `memory_limit_mb` (default 4096), or on
+  the new `stop_python` tool, which answers while the COM thread is busy.
+  Seen: a sub-feature walk that looped grew the server to 24 GB and the
+  system commit to 70.6 of 72.6 GB while every call reported SolidWorks busy.
+- A call that outlives its timeout now says who is working. The COM thread's
+  place is sampled at every poll and SolidWorks' CPU time is read: "the server
+  is running the run_python script (line N)", "waiting on SolidWorks, which is
+  idle: it may be hung", or, as before, "SolidWorks is still working". Before,
+  every timeout blamed a large rebuild in SolidWorks.
+- After SolidWorks was restarted, `run_python` kept `sw` (and every cached
+  object) of the old instance and failed with "The RPC server is unavailable"
+  while the other tools had reconnected. `sw`, `mod` and `model` are refreshed
+  on every call, and the namespace is cleared, with a note, when the link
+  changed.
+- A current document that was closed (in SolidWorks or by a script) is
+  dropped before the next tool runs. Its object answered every call with
+  "disconnected from its clients", which failed even `open_part`.
+- Tools that need a document (`rebuild`, `list_features`, ...) adopt
+  SolidWorks' active document when none is current, as `run_python` already
+  did, instead of failing with "No active document" while an assembly is open.
+
 ### Changed (2)
 - About 10x faster object access in large assemblies, with identical results.
   Measured on 2033 components, 212 mates, SOLIDWORKS 2021:
