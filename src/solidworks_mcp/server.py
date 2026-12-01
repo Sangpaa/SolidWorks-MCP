@@ -40,10 +40,10 @@ Pitfalls
 - Round polygon corners with corner_radii_mm (real sketch fillets; equal radii share one dimension). Other curves: revolves, splines, slots and holes.
 - add_mirror needs its plane where the copies land in material: add_box spans x 0..w, so mirror about offset_mm = w / 2, not x = 0.
 - SolidWorks' memory grows in long sessions: on a low-memory warning, save and restart SolidWorks (never during a run).
-- A modal dialog in SolidWorks holds every API call: the call fails within seconds naming the dialog and its buttons. Answer it with answer_dialog (list_dialogs shows what is open); the held call then finishes.
+- A modal dialog in SolidWorks, or a message box of one of its helper processes (the Simulation solver STAR.exe), holds every API call: the call fails within seconds naming the dialog and its buttons. Answer it with answer_dialog (list_dialogs shows what is open); the held call then finishes.
 - Work no tool covers (a large assembly's mates and errors, components inside sub-assemblies, custom checks): use run_python on this server's connection rather than a separate script. Its COM calls run ~25x faster and its variables persist between calls.
 
-Read the resource solidworks://guide for the full guide: recipes (holes, ribs, threads, patterns, assemblies), 3D printing, and reverse-engineering a part from a mesh.
+Read the resource solidworks://guide for the full guide: recipes (holes, ribs, threads, patterns, assemblies), 3D printing, reverse-engineering a part from a mesh, and driving Simulation from run_python.
 """
 
 mcp = FastMCP("solidworks-mcp", instructions=INSTRUCTIONS)
@@ -112,7 +112,7 @@ def _error(exc) -> dict:
 
 
 def _dialog_rows(found) -> list:
-    return [{k: d[k] for k in ("hwnd", "title", "text", "buttons", "blocking")} for d in found]
+    return [{k: d[k] for k in ("hwnd", "title", "text", "buttons", "blocking", "process") if k in d} for d in found]
 
 
 @mcp.tool()

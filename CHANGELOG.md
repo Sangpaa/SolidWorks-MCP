@@ -5,6 +5,25 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed (dialogs of helper processes)
+- `list_dialogs`, `answer_dialog` and the dialog watch of every call now see the
+  dialogs of SolidWorks' helper processes (its descendants and programs from
+  its install folder), named by `process`. Seen: the Simulation solver
+  `STAR.exe` showed "No load applied to the problem" in a message box of its
+  own; SolidWorks' window stayed enabled, so `RunAnalysis` hung for minutes,
+  reported "no modal dialog, idle", and `list_dialogs` showed nothing. A
+  helper's message box (buttons, no progress bar) counts as blocking; the
+  solver's status window does not.
+- The text of Edit controls in another process's dialog is read (the solver
+  puts its message in one), and `answer_dialog` presses only visible buttons.
+
+### Docs
+- Guide section 9: driving SOLIDWORKS Simulation from `run_python` (makepy
+  wrapper out of step with the add-in, `AddForce3` making a zero force and the
+  pressure-pad workaround, mesh/education notices, reading results).
+- Guide: "Windows resources are very low" with ~40 documents open; close all and
+  reopen the working document.
+
 ### Fixed (runaway scripts and restarts)
 - A `run_python` script that never ends no longer holds the server forever.
   Its own lines are watched (library and COM code are not traced): it stops

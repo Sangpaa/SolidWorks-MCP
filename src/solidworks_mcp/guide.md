@@ -414,9 +414,49 @@ Times below are from a 2033-component, 212-mate assembly on SOLIDWORKS 2021.
 - SolidWorks' memory grows over long sessions. If it warns about low memory,
   save your work and restart SolidWorks. Never restart it during a run: the COM
   connection breaks and every later call fails.
+- Every open document holds windows. With some 40 parts open (an assembly's
+  parts plus the ones you built), SolidWorks stops with "Windows resources are
+  very low; close some documents" and the next open fails. Save, close all
+  (`sw.CloseAllDocuments(True)` in `run_python`) and reopen only the document
+  you work on.
 - Close documents you no longer need; saving over a file that is still open in
   SolidWorks fails. With no current document, `close_part` closes SolidWorks'
   active one if it is saved; `get_status` shows which one that is.
 - Tools failing in ways this guide does not explain? Ask the user to run
   `uvx solidworks-mcp --selftest` with SolidWorks open: it shows which tool
   areas work on their installation and ends with where to report it.
+
+## 9. SOLIDWORKS Simulation through run_python
+
+No tool drives Simulation yet; `run_python` can, with care. Seen on Simulation
+2021 (an education licence), checked against beam theory.
+
+- Load the add-in once: `sw.LoadAddIn(r"...\SOLIDWORKS\Simulation\cosworks.dll")`
+  (the first load takes minutes), then `sw.GetAddInObject("SldWorks.Simulation").CosmosWorks`.
+- The makepy wrapper of the Simulation type library
+  (`{CE2939B1-605B-469F-A2E3-181C31CF4539}`) can be out of step with the
+  installed add-in: properties read through it return the values of other
+  properties (a mesh's `Quality` gave its element size, `ElementCount` 0 on a
+  meshed study). Read and set properties by name instead:
+  `i = ob.GetIDsOfNames("Value"); ob.Invoke(i, 0, pythoncom.DISPATCH_PROPERTYPUT, False, 1.1e6)`.
+  Methods with out-parameters (`CreateNewStudy3`, `GetComponentAt`, ...) work
+  on a late-bound object when the out-parameter is passed as
+  `VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)`.
+- `AddRestraint` and `AddPressure` work through the wrapper with the faces as a
+  plain Python list. `AddForce3` returns no error but makes a force of zero:
+  the solver then stops on "No load applied". Load a small pad face with a
+  pressure (force / pad area) instead, set its `Value` between
+  `PressureBeginEdit` and `PressureEndEdit`, and read it back.
+- The first `CreateMesh` of a session can raise an "education version" notice;
+  answer it with `answer_dialog`. Check the mesh (`ElementCount` read by name)
+  before `RunAnalysis`: an analysis started without a mesh or a load does not
+  return.
+- The solver runs in `STAR.exe`. Its messages ("No load applied to the
+  problem", ...) are message boxes of that process, not of SolidWorks:
+  `list_dialogs` lists them with `process`, and `answer_dialog` presses their
+  buttons. Its log is `<part>-<study>.OUT` next to the part.
+- Results: `GetMinMaxStress(9, 0, 1, None, 3, err)` gives von Mises in N/mm^2,
+  `GetMinMaxDisplacement(3, 1, None, 0, err)` the resultant displacement in mm,
+  each as [node, min, node, max]. A fixed face gives a stress peak at its edge;
+  compare the nominal section stress with a hand calculation.
+

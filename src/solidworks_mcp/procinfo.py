@@ -68,6 +68,96 @@ def cpu_seconds(pid) -> "float | None":
         return None
 
 
+class _ProcessEntry(ctypes.Structure):
+    _fields_ = [("dwSize", ctypes.c_uint32), ("cntUsage", ctypes.c_uint32),
+                ("th32ProcessID", ctypes.c_uint32), ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", ctypes.c_uint32), ("cntThreads", ctypes.c_uint32),
+                ("th32ParentProcessID", ctypes.c_uint32), ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", ctypes.c_uint32), ("szExeFile", ctypes.c_wchar * 260)]
+
+
+def processes() -> list:
+    """Every running process as (pid, parent pid, exe name); [] when unreadable."""
+    if sys.platform != "win32":
+        return []
+    try:
+        k32 = ctypes.WinDLL("kernel32")
+        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        k32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ProcessEntry)]
+        k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ProcessEntry)]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return []
+        out = []
+        try:
+            entry = _ProcessEntry()
+            entry.dwSize = ctypes.sizeof(entry)
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                out.append((int(entry.th32ProcessID), int(entry.th32ParentProcessID), entry.szExeFile))
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+        return out
+    except Exception:  # noqa: BLE001 - diagnostics only
+        return []
+
+
+def image_path(pid) -> "str | None":
+    """Full path of process `pid`'s executable."""
+    if sys.platform != "win32" or not pid:
+        return None
+    try:
+        kernel32, _ = _libs()
+        kernel32.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p,
+                                                        ctypes.POINTER(ctypes.c_uint32)]
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = ctypes.c_uint32(len(buf))
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return None
+            return buf.value
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - diagnostics only
+        return None
+
+
+def helper_pids(pid, table=None, path_of=None) -> list:
+    """Processes that work for SolidWorks `pid` and can hold its calls with a
+    dialog of their own: its descendants (the Simulation solver STAR.exe,
+    CWANALYSISPROC.exe, ...) and any other process started from SolidWorks'
+    install folder. `table`/`path_of` are for tests."""
+    if not pid:
+        return []
+    table = processes() if table is None else table
+    path_of = image_path if path_of is None else path_of
+    children = {}
+    for p, parent, _ in table:
+        children.setdefault(parent, []).append(p)
+    found, todo = set(), list(children.get(pid, []))
+    while todo:
+        p = todo.pop()
+        if p not in found and p != pid:
+            found.add(p)
+            todo.extend(children.get(p, []))
+    sw_path = path_of(pid)
+    if sw_path:
+        root = sw_path.rsplit("\\", 1)[0].lower() + "\\"
+        for p, _, exe in table:
+            if p == pid or p in found or not exe.lower().endswith(".exe"):
+                continue
+            path = path_of(p)
+            if path and path.lower().startswith(root):
+                found.add(p)
+    return sorted(found)
+
+
 def private_bytes() -> "int | None":
     """Memory committed by this (the server's) process, in bytes."""
     if sys.platform != "win32":
