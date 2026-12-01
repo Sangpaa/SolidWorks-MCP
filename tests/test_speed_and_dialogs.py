@@ -307,3 +307,29 @@ def test_properties_and_arrays_wrap_their_results_the_fast_way(monkeypatch):
     typed = inst._get_good_object_(a, "Transform2", "{T}")
     assert isinstance(typed, _Typed) and typed.oleobj is a
     assert inst._get_good_object_(None) is None and inst._get_good_object_(5) == 5
+
+
+# --- helper processes (Simulation solver) -----------------------------------
+
+def test_a_helper_message_box_blocks_but_its_status_window_does_not():
+    # STAR.exe's "no load applied" box vs. its solver progress window
+    assert dialogs.is_message_box({"Static", "Edit", "Button"}, ["확인"])
+    assert not dialogs.is_message_box({"Static", "Button", "msctls_progress32"}, ["일시 정지", "취소"])
+    assert not dialogs.is_message_box({"Static"}, [])
+
+
+def test_helper_pids_finds_descendants_and_processes_from_the_install_folder():
+    table = [(10, 1, "SLDWORKS.exe"), (20, 10, "cwanalysisproc.exe"), (30, 20, "conhost.exe"),
+             (40, 777, "STAR.exe"), (50, 1, "chrome.exe")]
+    paths = {10: r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe",
+             40: r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\Simulation\STAR.exe",
+             50: r"C:\Program Files\Google\Chrome\chrome.exe"}
+    from solidworks_mcp import procinfo
+    assert procinfo.helper_pids(10, table, paths.get) == [20, 30, 40]
+    assert procinfo.helper_pids(None, table, paths.get) == []
+
+
+def test_describe_names_the_helper_process():
+    text = dialogs.describe([{"title": "Simulation", "text": "No load applied", "buttons": ["OK"],
+                              "process": "STAR.exe"}])
+    assert text.startswith("STAR.exe 'Simulation'") and "No load applied" in text

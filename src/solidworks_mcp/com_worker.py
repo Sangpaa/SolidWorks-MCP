@@ -196,7 +196,8 @@ class ComWorker:
                     f"not waiting on SolidWorks.{cpu} Restart the server if it never finishes.")
         if sw_idle:
             return (f"The call is waiting on SolidWorks{at}, which did not respond within {timeout_s:.0f}s, "
-                    f"shows no modal dialog and is idle:{cpu} it may be hung. answer_dialog(wait_s=...) "
+                    f"shows no modal dialog and is idle:{cpu} it may be hung, or waiting on a helper process "
+                    "(a Simulation solver without a mesh or load does not return). answer_dialog(wait_s=...) "
                     "keeps waiting; restart SolidWorks if it stays idle.")
         return (f"SolidWorks did not respond within {timeout_s:.0f}s{at} and shows no modal dialog: "
                 f"it is still working (a large rebuild or open?).{cpu} The call keeps running; "
