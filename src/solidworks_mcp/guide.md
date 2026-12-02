@@ -58,6 +58,17 @@ short connect-time instructions first; this is the long version.
   end of the history, so a plate drawn over earlier holes closes them, and
   only the volume shows it. `reorder_feature("Plate", before="Hole1")` moves
   it before the first of them, and they cut through it again.
+- **Steps you already know, in one call: `batch`.** Each tool call costs a
+  round trip (the agent reads the result and writes the next call), which
+  takes longer than most SolidWorks operations. Steps whose arguments do not
+  depend on an earlier result go into one `batch`: open, change, save, close a
+  part; a plane, a sketch on it and its extrusion; the same change on the L and
+  R part. It stops at the first failed step (that step leaves the part as it
+  was, earlier steps stay) and lists the documents still open, so close what
+  the batch opened. Intermediate results come back as volume and bounding box:
+  still check each against your hand calculation. Keep steps whose arguments
+  depend on what an earlier step returns (a face index, a sketch dimension
+  name you have not seen) as separate calls.
 - A tool that cannot do what was asked returns `{ok: false, error}`. The error
   names the cause. Several SolidWorks calls fail silently (no feature, no
   error); the server checks for that and fails loud instead.

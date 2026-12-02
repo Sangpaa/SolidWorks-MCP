@@ -31,6 +31,7 @@ Conventions
 
 Work in small verified steps
 - Every modelling call returns volume, mass and bounding box: check them against your own hand calculation after each step, and fix the first mismatch before adding more.
+- Steps whose arguments you already know go in one `batch` call (open, edit, save, close; plane + sketch + extrude; the L and R copy): each round trip costs more than the SolidWorks work.
 - Look before selecting by index: list_faces / list_edges; screenshot to see the shape.
 - Undo a wrong step with delete_feature; list_features shows the history, also of a part opened from disk.
 - {ok: false, error} means the tool refused or SolidWorks failed; the error names the cause, and the part is left as it was.
@@ -1317,6 +1318,81 @@ async def get_assembly_bounding_box() -> dict:
     """Get the bounding box of the whole assembly (min/max/size in mm)."""
     return await _call(_session.get_assembly_bounding_box)
 
+# Tools that work around a held call or would nest: never inside a batch.
+_NOT_IN_BATCH = frozenset({"batch", "stop_python", "answer_dialog", "list_dialogs"})
+# Echoes of the input and frame details: dropped from all but the last step's result.
+_ECHO_KEYS = ("points_mm", "origin_mm", "x_axis", "y_axis", "normal")
+
+
+def _compact(result):
+    """Shorten an intermediate step's result: volume and box instead of the full mass properties."""
+    if not isinstance(result, dict):
+        return result
+    out = {k: v for k, v in result.items() if k not in _ECHO_KEYS}
+    mp = out.get("mass_properties")
+    if isinstance(mp, dict):
+        bb = mp.get("bounding_box_mm") or {}
+        out["mass_properties"] = {"volume_mm3": mp.get("volume_mm3"),
+                                  "bbox_mm": [bb.get("min_mm"), bb.get("max_mm")]}
+    return out
+
+
+@mcp.tool()
+async def batch(steps: list, stop_on_error: bool = True, detail: str = "last") -> dict:
+    """Run several tools in one call, in order: one round trip instead of many.
+
+    steps: [{"tool": "open_part", "args": {"path": "..."}},
+            {"tool": "set_dimension", "args": {"dimension_name": "D1@Boss", "value_mm": 12}},
+            {"tool": "save_part", "args": {}}, {"tool": "close_part"}]
+    Any tool except batch, stop_python, answer_dialog and list_dialogs. Each step
+    is guarded as on its own: a failed step leaves the part as it was before
+    that step; earlier steps stay done. With stop_on_error (default) the batch
+    stops at the first failure and reports `failed_step` and the documents
+    still open, so a part opened by the batch can be closed. A step held by a
+    modal dialog fails the batch with call_on_hold: answer_dialog then returns
+    that step's result only; send the remaining steps again. detail "last"
+    (default) gives the last step's full result and, for the others, volume
+    and bounding box instead of the full mass properties; "all" gives every
+    result in full. Check the numbers of every step as you would one by one.
+    """
+    if not isinstance(steps, list) or not steps:
+        return {"ok": False, "error": "steps must be a non-empty list of {tool, args}."}
+    results, failed = [], None
+    for i, step in enumerate(steps):
+        name = step.get("tool") if isinstance(step, dict) else None
+        args = (step.get("args") or {}) if isinstance(step, dict) else {}
+        fn = globals().get(name) if isinstance(name, str) else None
+        if name in _NOT_IN_BATCH or fn is None or not name or name.startswith("_") or not callable(fn)                 or name not in _BATCHABLE:
+            res = {"ok": False, "error": f"Step {i}: unknown or non-batchable tool {name!r}."}
+        elif not isinstance(args, dict):
+            res = {"ok": False, "error": f"Step {i}: args must be an object."}
+        else:
+            try:
+                res = await fn(**args)
+            except TypeError as exc:  # wrong or missing argument names
+                res = {"ok": False, "error": f"Step {i} ({name}): {exc}"}
+        ok = not (isinstance(res, dict) and res.get("ok") is False)
+        results.append({"step": i, "tool": name, **(res if isinstance(res, dict) else {"result": res})})
+        if not ok and failed is None:
+            failed = i
+            if stop_on_error:
+                break
+    if detail != "all":
+        results = [r if j == len(results) - 1 else _compact(r) for j, r in enumerate(results)]
+    out = {"ok": failed is None, "steps_run": len(results), "steps_total": len(steps), "results": results}
+    if failed is not None:
+        out["failed_step"] = failed
+        out["error"] = results[failed].get("error")
+        if _worker is not None and _worker.pending is not None and not _worker.pending.done():
+            # the failed step waits on a dialog: answer_dialog returns that step's result only
+            out["call_on_hold"] = True
+            out["next"] = (f"Answer the dialog with answer_dialog; it returns step {failed}'s result. "
+                           f"Then send steps {failed + 1}.. again.")
+        else:
+            docs = await _call(_session.list_documents)
+            out["documents_open"] = docs.get("documents") if isinstance(docs, dict) else None
+    return out
+
 
 def main() -> None:
     """Entry point: run the MCP server over stdio, or the selftest with --selftest."""
@@ -1335,6 +1411,10 @@ def main() -> None:
         if _worker is not None:
             _worker.shutdown()
 
+
+_BATCHABLE = frozenset(n for n, f in list(globals().items())
+                        if callable(f) and getattr(f, "__module__", None) == __name__
+                        and n in {t.name for t in mcp._tool_manager.list_tools()}) - _NOT_IN_BATCH
 
 if __name__ == "__main__":
     main()

@@ -284,6 +284,7 @@ lightweight component before they measure it.
 
 | Tool | Purpose |
 |---|---|
+| `batch(steps, stop_on_error, detail)` | Run several tools in one call, in order: `[{"tool": "open_part", "args": {...}}, ...]`. Stops at the first failed step (that step is rolled back, earlier ones stay) and lists the documents still open; intermediate results shortened to volume and bounding box |
 | `run_python(code)` | Run Python on the server's own SolidWorks connection, for work no tool covers (a large assembly's mates and errors, components inside sub-assemblies, custom checks). `sw`, `model`, `mod`, `wrap` are predefined. Variables persist between calls. COM runs with CommandInProgress set, about 25x faster than a separate script. Returns the last expression's value and what was printed |
 | `list_dialogs` | The dialogs SolidWorks shows: title, text, buttons, and whether one is modal and holds every call. Works while a call is on hold |
 | `answer_dialog(button, hwnd, wait_s)` | Press a dialog's button by its caption, then return the result of the call it held |

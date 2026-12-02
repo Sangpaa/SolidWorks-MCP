@@ -629,6 +629,7 @@ def test_an_angle_dimension_is_written_in_radians():
 
 
 _OFF_COM_TOOLS = {"list_dialogs", "answer_dialog", "stop_python"}  # must answer while the COM thread is busy
+_COMPOSITE_TOOLS = {"batch"}  # runs other tools, not one session method (tests/test_batch.py)
 
 
 def _tool_delegations():
@@ -642,7 +643,7 @@ def _tool_delegations():
 
     source = pathlib.Path("src/solidworks_mcp/server.py").read_text(encoding="utf-8")
     for node in ast.parse(source).body:
-        if not isinstance(node, ast.AsyncFunctionDef) or not node.decorator_list:
+        if not isinstance(node, ast.AsyncFunctionDef) or not node.decorator_list or node.name in _COMPOSITE_TOOLS:
             continue
         call = next((n for n in ast.walk(node)
                      if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_call"), None)

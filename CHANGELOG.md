@@ -5,6 +5,17 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (batch)
+- `batch(steps, stop_on_error=True, detail="last")` runs several tools in one
+  call, in order. Measured on a two-day modelling session: a single tool call
+  took 0.5-1.7 s in SolidWorks (opening a part 3.2 s), while the agent's turn
+  between calls averaged 13.6 s. Several calls sent in one message do run in
+  one turn, but none of them stops when an earlier one fails (a save after a
+  failed edit); batch stops at the first failure and lists the documents still
+  open. A step held by a modal dialog reports call_on_hold. Intermediate
+  results are compacted to volume and bounding box; a 7-step part (new, box,
+  plane, sketch+extrude, dimension, save, close) ran in 3.7 s.
+
 ### Fixed (dialogs of helper processes)
 - `list_dialogs`, `answer_dialog` and the dialog watch of every call now see the
   dialogs of SolidWorks' helper processes (its descendants and programs from
