@@ -22,6 +22,181 @@ it "looks about right".
 </p>
 <p align="center"><sub>Built by the tools themselves: a mounting bracket (every step checked against a hand calculation), an M10 bolt with a real thread, a revolved + shelled vase, a swept pipe, a lofted + shelled horn.</sub></p>
 
+## 처음 사용하는 분을 위한 가이드 (WalkON-Suit-V 포크)
+
+> 이 저장소는 [hjbaard/SolidWorks-MCP](https://github.com/hjbaard/SolidWorks-MCP)의 **사내 포크**입니다.
+> 원본에 없는 기능(`batch`, `run_python`, 헬퍼 프로세스 대화상자 감지, Simulation 연동 메모 등)이 들어 있으므로,
+> 아래 Quickstart의 `uvx solidworks-mcp`(PyPI 원본 버전) 대신 **이 저장소를 clone해서 로컬 가상환경으로 실행**하세요.
+
+### 0. 이게 뭔가요?
+
+AI 에이전트(Claude Code, Codex, Antigravity 등)가 **내 PC에서 실행 중인 SolidWorks**를 COM으로 직접 조작해
+파트·어셈블리를 모델링하고, 매 단계마다 부피/질량/바운딩박스를 측정해서 스스로 검증하게 해 주는 MCP 서버입니다.
+에이전트에게 "100×80×8 mm 판에 M5 카운터보어 4개 뚫어줘"처럼 말하면 실제 SolidWorks에 피처 트리가 그대로 생깁니다.
+
+### 1. 준비물
+
+| 항목 | 설명 |
+|---|---|
+| Windows 10/11 | COM을 쓰므로 Windows 전용 |
+| SolidWorks (라이선스 활성) | 2026(3DEXPERIENCE R2026x)에서 검증. 2020 SP2 이상이면 동작할 가능성 높음 |
+| Git | 저장소 clone용 |
+| [uv](https://docs.astral.sh/uv/getting-started/installation/) (권장) 또는 Python 3.11+ | uv가 Python까지 알아서 받아 줍니다 |
+| GitHub 계정 + WalkON-Suit-V 조직 권한 | 비공개 저장소입니다. `gh auth login` 등으로 로그인되어 있어야 clone 가능 |
+| AI 클라이언트 중 하나 이상 | Claude Code / Codex CLI / Antigravity |
+
+uv 설치 (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+### 2. 설치
+
+PowerShell에서 (경로는 원하는 곳으로 바꿔도 됩니다):
+
+```powershell
+cd $HOME\Desktop
+git clone https://github.com/WalkON-Suit-V/SolidWorks-MCP.git
+cd SolidWorks-MCP
+
+# uv 사용 시 (권장)
+uv venv --python 3.11
+uv pip install -e ".[dev]"
+
+# uv 없이 Python만 있을 때
+# python -m venv .venv
+# .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+```
+
+설치가 끝나면 다음 파일이 있어야 합니다. **이후 모든 클라이언트 설정에서 이 경로를 씁니다.**
+
+```
+C:\Users\<사용자>\Desktop\SolidWorks-MCP\.venv\Scripts\python.exe
+```
+
+> `-e`(editable) 설치이므로 나중에 `git pull`만 하면 최신 코드가 반영됩니다. 반영 후에는 AI 클라이언트를 재시작하세요.
+
+### 3. 동작 확인 (selftest)
+
+1. **SolidWorks를 먼저 실행**합니다. 서버는 이미 떠 있는 SolidWorks에 붙을 뿐, 직접 띄우지 않습니다.
+2. 열린 대화상자가 없는 상태(빈 화면)에서:
+
+```powershell
+.\.venv\Scripts\python.exe -m solidworks_mcp.server --selftest
+```
+
+작은 파트 몇 개를 만들고 손계산과 비교한 뒤 저장하지 않고 닫습니다. 모든 항목이 통과하면 준비 완료입니다.
+첫 실행은 COM 타입 라이브러리 래퍼(gen_py)를 생성하느라 1~2분 걸릴 수 있습니다.
+
+### 4. AI 클라이언트에 등록
+
+세 클라이언트 모두 **stdio 방식**으로, 같은 명령을 실행하도록 등록하면 됩니다.
+
+- command: `C:\Users\<사용자>\Desktop\SolidWorks-MCP\.venv\Scripts\python.exe`
+- args: `-m solidworks_mcp.server`
+
+아래 예시의 `<사용자>`와 경로는 본인 환경에 맞게 바꾸세요.
+
+#### 4-1. Claude Code
+
+```powershell
+claude mcp add solidworks --scope user -- "C:\Users\<사용자>\Desktop\SolidWorks-MCP\.venv\Scripts\python.exe" -m solidworks_mcp.server
+```
+
+- `--scope user`: 모든 프로젝트에서 사용. 특정 폴더에서만 쓰려면 생략(기본값 `local`).
+- 확인: `claude mcp list` → `solidworks: ... ✔ Connected`
+- Claude Code 세션 안에서 `/mcp` 를 입력하면 연결 상태와 도구 목록을 볼 수 있습니다.
+- 제거: `claude mcp remove solidworks -s user`
+- 오래 걸리는 작업(큰 어셈블리, 해석)이 타임아웃되면 환경변수 `MCP_TOOL_TIMEOUT`(ms)을 늘려서 실행하세요.
+
+#### 4-2. Codex (OpenAI Codex CLI / IDE 확장)
+
+명령으로 등록:
+
+```powershell
+codex mcp add solidworks -- "C:\Users\<사용자>\Desktop\SolidWorks-MCP\.venv\Scripts\python.exe" -m solidworks_mcp.server
+```
+
+또는 `%USERPROFILE%\.codex\config.toml`에 직접 추가 (CLI와 VS Code 확장이 같은 파일을 씁니다):
+
+```toml
+[mcp_servers.solidworks]
+command = 'C:\Users\<사용자>\Desktop\SolidWorks-MCP\.venv\Scripts\python.exe'
+args = ["-m", "solidworks_mcp.server"]
+startup_timeout_sec = 60   # 첫 실행 시 gen_py 생성 시간 확보
+tool_timeout_sec = 300     # 기본 60초는 리빌드·내보내기에 짧을 수 있음
+```
+
+- TOML에서 작은따옴표(`'...'`)는 역슬래시를 그대로 둡니다. 큰따옴표를 쓰려면 `\\`로 이스케이프하세요.
+- 확인: `codex mcp list`, Codex TUI 안에서 `/mcp`
+- 제거: `codex mcp remove solidworks`
+
+#### 4-3. Antigravity (Google)
+
+1. 에이전트 패널 우측 상단 `…` → **MCP Servers** → **Manage MCP Servers** → **View raw config**
+2. 열린 `mcp_config.json` (`%USERPROFILE%\.gemini\antigravity\mcp_config.json`)에 추가:
+
+```json
+{
+  "mcpServers": {
+    "solidworks": {
+      "command": "C:\\Users\\<사용자>\\Desktop\\SolidWorks-MCP\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "solidworks_mcp.server"]
+    }
+  }
+}
+```
+
+3. 저장 후 MCP 관리 화면에서 **Refresh** → `solidworks`가 켜져 있고 도구 목록이 보이면 성공입니다.
+
+- JSON에서는 역슬래시를 `\\`로 두 번 쓰거나, `C:/Users/<사용자>/...`처럼 슬래시를 써도 됩니다.
+- 이미 다른 서버가 있으면 `mcpServers` 안에 `"solidworks": {...}` 항목만 추가하세요.
+
+### 5. 첫 요청 해 보기
+
+SolidWorks를 켠 상태에서 에이전트에게:
+
+> SolidWorks MCP로 100 × 80 × 8 mm 판을 만들고, 가운데 Ø16 구멍, 모서리에서 12 mm 떨어진 M5 카운터보어 4개,
+> 모서리 R5를 넣어줘. 매 단계 부피를 손계산과 비교하고, 끝나면 스크린샷을 찍고 `out/plate.sldprt`로 저장해줘.
+
+팁:
+
+- 에이전트는 연결 시 서버가 주는 짧은 가이드를 받고, 자세한 레시피는 리소스 `solidworks://guide`
+  ([`src/solidworks_mcp/guide.md`](src/solidworks_mcp/guide.md))에 있습니다. 결과가 이상하면 "가이드를 먼저 읽어"라고 지시하세요.
+- 사람이 그린 기존 파트도 다룰 수 있습니다: "열려 있는 파트의 피처 목록 보여줘", "Sketch3을 10 mm 돌출해줘".
+- 단위는 항상 **mm / 도(°)**입니다.
+- 도구가 커버하지 않는 작업(큰 어셈블리 메이트 점검, 서브어셈블리 내부 부품, Simulation 등)은 `run_python`
+  도구로 서버의 SolidWorks 연결에서 직접 API를 호출합니다(별도 스크립트보다 약 25배 빠름).
+- 여러 단계를 한 번에: `batch` 도구 (열기 → 수정 → 저장 → 닫기 등).
+
+### 6. 자주 겪는 문제
+
+| 증상 | 해결 |
+|---|---|
+| `No running SolidWorks found` / 연결 실패 | SolidWorks를 먼저 켜고, 클라이언트(또는 MCP 서버)를 재시작 |
+| 클라이언트에서 서버가 `Failed` / 연결 안 됨 | 설정한 python.exe 경로가 실제로 있는지 확인. 터미널에서 위 command+args를 직접 실행해 오류 메시지 확인 |
+| 첫 호출이 매우 느림 / `EnsureModule` 오류 | 첫 COM 호출에서 gen_py 생성 중. 기다리거나, 꼬였으면 `%TEMP%\gen_py` 폴더 삭제 후 재시도 |
+| "SolidWorks is waiting on a dialog" | SolidWorks에 모달 대화상자가 떠 있음. 직접 닫거나 에이전트에게 `list_dialogs` / `answer_dialog` 사용을 지시 |
+| `{ok: false, error: ...}` | 정상 동작입니다(잘못된 형상을 만드는 대신 실패를 알림). 메시지에 원인이 적혀 있음 |
+| Z-up 템플릿 관련 거부 | 기본 파트 템플릿을 Y-up(SolidWorks 표준)으로 설정 |
+| 장시간 사용 후 느려짐 / 메모리 경고 | 작업 저장 후 SolidWorks 재시작 (작업 실행 중에는 금지) |
+| 여러 클라이언트를 동시에 사용 | 한 SolidWorks에 여러 에이전트가 동시에 붙으면 서로 간섭합니다. 한 번에 하나만 사용하세요 |
+
+### 7. 업데이트 / 기여
+
+```powershell
+cd $HOME\Desktop\SolidWorks-MCP
+git pull
+uv pip install -e ".[dev]"   # 의존성이 바뀐 경우에만
+```
+
+- 테스트: `.\.venv\Scripts\python.exe -m pytest -m "not solidworks"` (SolidWorks 없이 빠른 단위 테스트),
+  SolidWorks를 켠 상태에서는 `-m pytest` 전체.
+- 변경은 브랜치를 만들어 PR로 올리고, 병합 후 브랜치는 삭제합니다.
+
+---
+
 ## Why this server
 
 - **It verifies, not just generates.** Features report measured geometry;
@@ -38,8 +213,8 @@ it "looks about right".
   Engraved and embossed text. Work on existing parts: list, delete, suppress and reorder features; read, extrude and cut a person's sketches; import STEP. Colours per part or component. Joints with concentric and angle mates, checked over their range. Printability checks and dimensioned drawings. Planes at any offset or angle. Several bodies per part, combined and split. Variable fillets and full rounds. Free sketches with tangent arcs and splines. 86 tools in total.
 - **It fails loud.** A call that cannot do what was asked returns
   `{ok: false, error}` with the cause, never silently wrong geometry.
-- **A fixed, typed tool surface.** There is no "run arbitrary code" tool; the
-  agent can only do what the tools allow.
+- **A typed tool surface.** Modelling goes through typed tools; this fork adds
+  `run_python` as an explicit escape hatch for work no tool covers.
 - **Tested against real SolidWorks.** 691 tests; each feature's integration test
   compares the result with a hand calculation.
 - **Local.** It talks to your running SolidWorks over COM; the server itself
