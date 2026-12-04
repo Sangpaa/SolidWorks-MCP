@@ -1,0 +1,17 @@
+# Unit tests on every push and pull request (the runner has no SolidWorks).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+      - name: Unit tests
+        run: uv run --extra dev pytest -m "not solidworks"
+        env:
+          PYTHONUTF8: "1"

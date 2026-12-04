@@ -1,7 +1,6 @@
 # SolidWorks MCP
 
-[![PyPI](https://img.shields.io/pypi/v/solidworks-mcp)](https://pypi.org/project/solidworks-mcp/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/hjbaard/SolidWorks-MCP/blob/main/LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 Let an AI agent (Claude, or any other MCP client) model real parametric parts and
 assemblies in **your own SolidWorks** — and **check its own work**. Every
@@ -9,24 +8,30 @@ modelling call returns the measured volume, mass and bounding box, so the agent
 can compare the result with the spec and correct itself instead of guessing that
 it "looks about right".
 
-<!-- mcp-name: io.github.hjbaard/solidworks-mcp -->
+> **About this repository.** This is an independent continuation of
+> [hjbaard/SolidWorks-MCP](https://github.com/hjbaard/SolidWorks-MCP) (MIT), maintained at
+> [Sangpaa/SolidWorks-MCP](https://github.com/Sangpaa/SolidWorks-MCP). It includes upstream up to 0.21.0 plus its own additions:
+> `batch`, `run_python` / `stop_python`, dialogs of SolidWorks' helper processes
+> (e.g. the Simulation solver), faster COM access for large assemblies, and notes on driving
+> SOLIDWORKS Simulation. It is **not** published to PyPI: `uvx solidworks-mcp` installs the
+> upstream package, so install from this repository as shown below.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hjbaard/SolidWorks-MCP/main/Docs/images/bracket.png" width="32%" alt="3D-print mounting bracket with counterbored holes, bolt circle and cable slot">
-  <img src="https://raw.githubusercontent.com/hjbaard/SolidWorks-MCP/main/Docs/images/thread.png" width="32%" alt="M10 bolt with a real, printable ISO metric thread">
-  <img src="https://raw.githubusercontent.com/hjbaard/SolidWorks-MCP/main/Docs/images/vase.png" width="32%" alt="Revolved and shelled vase">
+  <img src="Docs/images/bracket.png" width="32%" alt="3D-print mounting bracket with counterbored holes, bolt circle and cable slot">
+  <img src="Docs/images/thread.png" width="32%" alt="M10 bolt with a real, printable ISO metric thread">
+  <img src="Docs/images/vase.png" width="32%" alt="Revolved and shelled vase">
 </p>
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hjbaard/SolidWorks-MCP/main/Docs/images/pipe.png" width="32%" alt="Swept pipe with rounded bends">
-  <img src="https://raw.githubusercontent.com/hjbaard/SolidWorks-MCP/main/Docs/images/loft.png" width="32%" alt="Lofted and shelled horn">
+  <img src="Docs/images/pipe.png" width="32%" alt="Swept pipe with rounded bends">
+  <img src="Docs/images/loft.png" width="32%" alt="Lofted and shelled horn">
 </p>
 <p align="center"><sub>Built by the tools themselves: a mounting bracket (every step checked against a hand calculation), an M10 bolt with a real thread, a revolved + shelled vase, a swept pipe, a lofted + shelled horn.</sub></p>
 
-## 처음 사용하는 분을 위한 가이드 (WalkON-Suit-V 포크)
+## 처음 사용하는 분을 위한 가이드 (한국어)
 
-> 이 저장소는 [hjbaard/SolidWorks-MCP](https://github.com/hjbaard/SolidWorks-MCP)의 **사내 포크**입니다.
+> 이 저장소는 [hjbaard/SolidWorks-MCP](https://github.com/hjbaard/SolidWorks-MCP)(MIT)에서 출발한 **독립 저장소**입니다.
 > 원본에 없는 기능(`batch`, `run_python`, 헬퍼 프로세스 대화상자 감지, Simulation 연동 메모 등)이 들어 있으므로,
-> 아래 Quickstart의 `uvx solidworks-mcp`(PyPI 원본 버전) 대신 **이 저장소를 clone해서 로컬 가상환경으로 실행**하세요.
+> PyPI의 `uvx solidworks-mcp`(원본 버전) 대신 **이 저장소에서 설치**하세요.
 
 ### 0. 이게 뭔가요?
 
@@ -42,7 +47,6 @@ AI 에이전트(Claude Code, Codex, Antigravity 등)가 **내 PC에서 실행 �
 | SolidWorks (라이선스 활성) | 2026(3DEXPERIENCE R2026x)에서 검증. 2020 SP2 이상이면 동작할 가능성 높음 |
 | Git | 저장소 clone용 |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) (권장) 또는 Python 3.11+ | uv가 Python까지 알아서 받아 줍니다 |
-| GitHub 계정 + WalkON-Suit-V 조직 권한 | 비공개 저장소입니다. `gh auth login` 등으로 로그인되어 있어야 clone 가능 |
 | AI 클라이언트 중 하나 이상 | Claude Code / Codex CLI / Antigravity |
 
 uv 설치 (PowerShell):
@@ -53,11 +57,20 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 
 ### 2. 설치
 
+**방법 A — 그냥 써 보기 (설치 폴더 없이):** uv가 이 저장소에서 바로 받아 실행합니다. 이 경우 아래 4단계의
+command/args 대신 `uvx` / `["--from", "git+https://github.com/Sangpaa/SolidWorks-MCP", "solidworks-mcp"]`를 쓰면 됩니다.
+
+```powershell
+uvx --from git+https://github.com/Sangpaa/SolidWorks-MCP solidworks-mcp --selftest
+```
+
+**방법 B — clone해서 쓰기 (권장: 업데이트·수정·테스트가 쉬움):**
+
 PowerShell에서 (경로는 원하는 곳으로 바꿔도 됩니다):
 
 ```powershell
 cd $HOME\Desktop
-git clone https://github.com/WalkON-Suit-V/SolidWorks-MCP.git
+git clone https://github.com/Sangpaa/SolidWorks-MCP.git
 cd SolidWorks-MCP
 
 # uv 사용 시 (권장)
@@ -230,7 +243,7 @@ uv pip install -e ".[dev]"   # 의존성이 바뀐 경우에만
    **Claude Code:**
 
    ```bash
-   claude mcp add solidworks -- uvx solidworks-mcp
+   claude mcp add solidworks -- uvx --from git+https://github.com/Sangpaa/SolidWorks-MCP solidworks-mcp
    ```
 
    **Claude Desktop** (`claude_desktop_config.json`) or any other client:
@@ -240,15 +253,12 @@ uv pip install -e ".[dev]"   # 의존성이 바뀐 경우에만
      "mcpServers": {
        "solidworks": {
          "command": "uvx",
-         "args": ["solidworks-mcp"]
+         "args": ["--from", "git+https://github.com/Sangpaa/SolidWorks-MCP", "solidworks-mcp"]
        }
      }
    }
    ```
 
-   It is also listed in the official
-   [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.hjbaard/solidworks-mcp)
-   as `io.github.hjbaard/solidworks-mcp`.
 
 4. Ask for a part, for example:
 
@@ -262,7 +272,7 @@ The server hands every MCP client short modelling guidelines when it connects
 (conventions, verify each step, known pitfalls). The full guide is the resource
 `solidworks://guide`: recipes for holes, ribs, threads and assemblies, 3D-print
 advice, and how to reverse-engineer a part from a mesh (STL/3MF). The same text
-is in [`src/solidworks_mcp/guide.md`](https://github.com/hjbaard/SolidWorks-MCP/blob/main/src/solidworks_mcp/guide.md).
+is in [`src/solidworks_mcp/guide.md`](src/solidworks_mcp/guide.md).
 
 ## Requirements and compatibility
 
@@ -281,22 +291,22 @@ is in [`src/solidworks_mcp/guide.md`](https://github.com/hjbaard/SolidWorks-MCP/
   To check your installation, run this with SolidWorks open:
 
   ```bash
-  uvx solidworks-mcp --selftest
+  uvx --from git+https://github.com/Sangpaa/SolidWorks-MCP solidworks-mcp --selftest
   ```
 
   It builds a few small parts, compares each with a hand calculation and
   closes them unsaved. Please paste its output in a
-  [compatibility report](https://github.com/hjbaard/SolidWorks-MCP/issues/new?template=compatibility.yml),
+  [compatibility report](https://github.com/Sangpaa/SolidWorks-MCP/issues/new?template=compatibility.yml),
   whether it worked or not.
 
 **Status: early (0.x).** It works end-to-end, but tool names and conventions
-may still change. See [CHANGELOG.md](https://github.com/hjbaard/SolidWorks-MCP/blob/main/CHANGELOG.md).
+may still change. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Troubleshooting
 
-- **Start with the selftest**: `uvx solidworks-mcp --selftest` shows your
+- **Start with the selftest**: `uvx --from git+https://github.com/Sangpaa/SolidWorks-MCP solidworks-mcp --selftest` shows your
   SolidWorks release, language and templates, and which tool areas work. Add
-  its output to a [bug report](https://github.com/hjbaard/SolidWorks-MCP/issues/new?template=bug_report.yml).
+  its output to a [bug report](https://github.com/Sangpaa/SolidWorks-MCP/issues/new?template=bug_report.yml).
 - **Drawings get slower and come out without dimensions, or SolidWorks
   freezes, after many tool calls** — switch off *Enhanced graphics
   performance* (Tools > Options > System Options > Performance) and restart
@@ -319,7 +329,7 @@ may still change. See [CHANGELOG.md](https://github.com/hjbaard/SolidWorks-MCP/b
   builds the verified enum values or method signatures may differ — re-run
   `scripts/introspect_api.py` to inspect your installed typelib.
 - **`uvx` fails to download behind a company network** that inspects TLS
-  (certificate errors) — start it with `uvx --system-certs solidworks-mcp`, so
+  (certificate errors) — start it with `uvx --system-certs --from git+https://github.com/Sangpaa/SolidWorks-MCP solidworks-mcp`, so
   it uses the certificates Windows trusts.
 
 ## Development
@@ -531,10 +541,10 @@ Proven end-to-end against **SOLIDWORKS 2026 (3DEXPERIENCE R2026x)**:
 | M2 | change a named dimension → rebuild → volume changes predictably | ✅ |
 | M3 | full agent loop via the MCP server: build → measure → correct → export STEP/STL + screenshot | ✅ |
 | M4 | revolve, sweep, loft, profiles, holes/pockets/counterbores, slots, fillet/chamfer, shell, patterns, equations, materials, save/open | 🚧 ongoing |
-| M5 | end-to-end 3D-print part: build a functional mounting bracket through the full loop → verify every dimension → export a fine STL ([scripts/m5_demo_bracket.py](https://github.com/hjbaard/SolidWorks-MCP/blob/main/scripts/m5_demo_bracket.py)) | ✅ |
-| M6 | assemblies: insert and position components, mate them, check interference — every placement and mate measured back ([tests/test_assembly.py](https://github.com/hjbaard/SolidWorks-MCP/blob/main/tests/test_assembly.py)) | ✅ |
+| M5 | end-to-end 3D-print part: build a functional mounting bracket through the full loop → verify every dimension → export a fine STL ([scripts/m5_demo_bracket.py](scripts/m5_demo_bracket.py)) | ✅ |
+| M6 | assemblies: insert and position components, mate them, check interference — every placement and mate measured back ([tests/test_assembly.py](tests/test_assembly.py)) | ✅ |
 
-See [Docs/PROGRESS.md](https://github.com/hjbaard/SolidWorks-MCP/blob/main/Docs/PROGRESS.md) for the detailed log and roadmap.
+See [Docs/PROGRESS.md](Docs/PROGRESS.md) for the detailed log and roadmap.
 Feedback and contributions are welcome.
 
 ## Known limitations
