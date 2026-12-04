@@ -1,6 +1,10 @@
 # SolidWorks MCP
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![SOLIDWORKS 2021](https://img.shields.io/badge/SOLIDWORKS-2021-red)
+
+**Built and used on SOLIDWORKS 2021.** This repository's additions are developed and
+tested against SOLIDWORKS 2021; see [Requirements](#requirements-and-compatibility) for other releases.
 
 Let an AI agent (Claude, or any other MCP client) model real parametric parts and
 assemblies in **your own SolidWorks** — and **check its own work**. Every
@@ -15,6 +19,9 @@ it "looks about right".
 > (e.g. the Simulation solver), faster COM access for large assemblies, and notes on driving
 > SOLIDWORKS Simulation. It is **not** published to PyPI: `uvx solidworks-mcp` installs the
 > upstream package, so install from this repository as shown below.
+>
+> SOLIDWORKS is a registered trademark of Dassault Systèmes. This project is not
+> affiliated with, endorsed by or sponsored by Dassault Systèmes.
 
 <p align="center">
   <img src="Docs/images/bracket.png" width="32%" alt="3D-print mounting bracket with counterbored holes, bolt circle and cable slot">
@@ -44,7 +51,7 @@ AI 에이전트(Claude Code, Codex, Antigravity 등)가 **내 PC에서 실행 �
 | 항목 | 설명 |
 |---|---|
 | Windows 10/11 | COM을 쓰므로 Windows 전용 |
-| SolidWorks (라이선스 활성) | 2026(3DEXPERIENCE R2026x)에서 검증. 2020 SP2 이상이면 동작할 가능성 높음 |
+| SolidWorks (라이선스 활성) | **SOLIDWORKS 2021 기준**으로 개발·사용하는 저장소입니다. 원본은 2026에서 전체 테스트, 2020 이상에서 selftest 통과가 보고되어 있음 |
 | Git | 저장소 clone용 |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) (권장) 또는 Python 3.11+ | uv가 Python까지 알아서 받아 줍니다 |
 | AI 클라이언트 중 하나 이상 | Claude Code / Codex CLI / Antigravity |
@@ -284,7 +291,10 @@ is in [`src/solidworks_mcp/guide.md`](src/solidworks_mcp/guide.md).
   is not used for parts made through the API: make a Y-up part, save it as a
   `.prtdot`, and set that file as the part template under Tools > Options >
   System Options > Default Templates.
-- **SOLIDWORKS 2020 or newer.** Users confirmed all selftest checks on
+- **This repository targets SOLIDWORKS 2021.** Its additions (`batch`,
+  `run_python`, helper-process dialogs, the large-assembly speed-ups) are
+  developed and measured on SOLIDWORKS 2021; other releases are not tested here.
+- **Upstream: SOLIDWORKS 2020 or newer.** Users confirmed all selftest checks on
   SOLIDWORKS 2020 (SP5), 2025 and 2026, in English, German, French, Italian,
   Russian and Chinese; 2024 SP5 passed all but the material check, since
   fixed. The full test suite runs on SOLIDWORKS 2026 (3DEXPERIENCE R2026x).
@@ -571,3 +581,9 @@ Feedback and contributions are welcome.
 - Assemblies (M6): components, transforms, mates and interference detection.
   Component patterns, in-context features, configurations, drawings and
   Simulation (FEA) are out of scope.
+
+## Trademarks
+
+SOLIDWORKS is a registered trademark of Dassault Systèmes SolidWorks Corporation.
+This project is an independent, unofficial tool and is not affiliated with,
+endorsed by or sponsored by Dassault Systèmes.
