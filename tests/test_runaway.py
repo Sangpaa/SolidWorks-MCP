@@ -191,6 +191,37 @@ def test_a_closed_current_document_is_forgotten(monkeypatch):
     assert s._model is None
 
 
+def test_a_current_document_answering_unknown_interface_is_forgotten():
+    import pythoncom
+
+    class Stale:
+        def GetTitle(self):
+            raise pythoncom.com_error(-2147023179, "The interface is unknown.", None, None)
+
+    s = SolidWorksSession()
+    s._sw = types.SimpleNamespace(CommandInProgress=False)
+    s._model = Stale()
+    s._reattach_if_gone()
+    assert s._model is None
+
+
+def test_a_link_answering_unknown_interface_is_reconnected(monkeypatch):
+    import pythoncom
+
+    class StaleSw:
+        @property
+        def CommandInProgress(self):
+            raise pythoncom.com_error(-2147023179, "The interface is unknown.", None, None)
+
+    s = SolidWorksSession()
+    s._sw = StaleSw()
+    s._model = object()
+    calls = []
+    monkeypatch.setattr(s, "connect", lambda: calls.append(1))
+    s._reattach_if_gone()
+    assert calls == [1] and s._model is None
+
+
 def test_an_open_current_document_is_kept():
     s = SolidWorksSession()
     s._sw = types.SimpleNamespace(CommandInProgress=False)

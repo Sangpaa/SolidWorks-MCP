@@ -4325,8 +4325,11 @@ class SolidWorksSession:
     })
 
     # A link into a SolidWorks that is gone (restarted or closed): RPC server
-    # unavailable, RPC call failed, object disconnected from its clients
-    _GONE_HRESULTS = {-2147023174, -2147023170, -2147417848}
+    # unavailable, RPC call failed, object disconnected from its clients, and
+    # RPC_S_UNKNOWN_IF ('The interface is unknown'), which a link left over from
+    # a closed document or a crashed SolidWorks answered every call with: without
+    # it here every tool failed until the MCP server was reconnected by hand.
+    _GONE_HRESULTS = {-2147023174, -2147023170, -2147417848, -2147023179}
 
     def _reattach_if_gone(self) -> None:
         """Attach to the running SolidWorks when the one this server held was

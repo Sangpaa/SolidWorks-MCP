@@ -5,6 +5,12 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed
+- 'The interface is unknown' (RPC_S_UNKNOWN_IF, -2147023179) from a stale
+  SolidWorks link or current document is now treated like the other
+  gone-link errors: the server forgets the document, or reconnects, instead of
+  failing every later tool call until the MCP server is reconnected by hand.
+
 ### Merged
 - Upstream hjbaard/SolidWorks-MCP 0.16.2 – 0.21.0 (below), with this fork's
   changes kept: read-only tools neither activate their document (upstream)
