@@ -47,7 +47,7 @@ Pitfalls
 - Walls shared by successive polygon cuts must use identical points: sections a few micrometres apart leave sliver faces and the next cut fails.
 - Round polygon corners with corner_radii_mm (real sketch fillets; equal radii share one dimension). Other curves: revolves, splines, slots and holes.
 - add_mirror needs its plane where the copies land in material: add_box spans x 0..w, so mirror about offset_mm = w / 2, not x = 0.
-- SolidWorks' memory grows in long sessions: on a low-memory warning, save and restart SolidWorks (never during a run).
+- SolidWorks' committed memory grows in long sessions: when a result carries memory_warning, save and call restart_solidworks (never quit SolidWorks another way during a run).
 - A modal dialog in SolidWorks, or a message box of one of its helper processes (the Simulation solver STAR.exe), holds every API call: the call fails within seconds naming the dialog and its buttons. Answer it with answer_dialog (list_dialogs shows what is open); the held call then finishes.
 - Work no tool covers (a large assembly's mates and errors, components inside sub-assemblies, custom checks): use run_python on this server's connection rather than a separate script. Its COM calls run ~25x faster and its variables persist between calls.
 
@@ -102,9 +102,19 @@ async def _call(fn, *args, **kwargs) -> dict:
     try:
         if _worker is None:
             return fn(*args, **kwargs)
-        return await _worker.call(lambda: _session.run_guarded(fn, *args, **kwargs))
+        result = await _worker.call(lambda: _session.run_guarded(fn, *args, **kwargs))
     except Exception as exc:  # noqa: BLE001 - never leak a stack trace to the agent
-        return _failure(exc)
+        return _with_memory_warning(_failure(exc))
+    return _with_memory_warning(result)
+
+
+def _with_memory_warning(result):
+    """Add memory_warning to a result when the system's commit is nearly used
+    up: SolidWorks then stops with 'Windows resources are very low'."""
+    if _worker is None or not isinstance(result, dict):
+        return result
+    note = _session.memory_warning()
+    return {**result, "memory_warning": note} if note else result
 
 
 async def _call_without_solidworks(fn, *args) -> dict:
@@ -215,8 +225,27 @@ async def answer_dialog(button: str | None = None, hwnd: int | None = None, wait
 
 @mcp.tool()
 async def get_status() -> dict:
-    """Report whether SolidWorks is reachable, its revision, this server's version, and the active/current part."""
+    """Report whether SolidWorks is reachable, its revision, this server's version, and the active/current part.
+
+    `memory` gives what SolidWorks has committed (and how much of it is in RAM)
+    and the system's commit left; `low` is true when SolidWorks is about to stop
+    with 'Windows resources are very low'. Any tool result then carries
+    `memory_warning`: save and call restart_solidworks.
+    """
     return await _call(_session.get_status)
+
+
+@mcp.tool()
+async def restart_solidworks() -> dict:
+    """Quit SolidWorks, start it again and reopen the documents that were open in windows.
+
+    The cure for `memory_warning` / 'Windows resources are very low': SolidWorks'
+    heap grows over a long session and only a restart gives it back. Refused
+    while any document has unsaved changes or was never saved. Takes about a
+    minute (more for large assemblies); past the 2-minute call limit,
+    answer_dialog(wait_s=...) waits for it. Returns memory before and after.
+    """
+    return await _call(_session.restart_solidworks)
 
 
 @mcp.tool()

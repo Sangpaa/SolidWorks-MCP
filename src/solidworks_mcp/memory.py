@@ -1,0 +1,69 @@
+"""When SolidWorks is about to run out of memory, and what to say about it.
+
+Measured on SOLIDWORKS 2021 after a ten-hour session that had shown "Windows
+resources are very low" twice: SLDWORKS.exe had 34 GB committed (allocations
+of 1-4 GB, 3.2 GB of it in RAM; sampled pages of the large ones were 3 %
+resident) and the system had 2.6-3 GB of its 49.8 GB commit limit left, while
+GDI and USER objects stayed near 2,000 of 10,000. Closing documents gave back
+0.1-0.2 GB. That the dialog came from the commit limit is inferred from these
+figures, not from a logged event; which SolidWorks operation committed the
+memory is not known. A restart is the only measured way to get it back.
+"""
+
+GB = 2 ** 30
+# warn below this much free commit, or below this share of the limit
+FREE_FLOOR = 6 * GB
+FREE_SHARE = 0.12
+# advise restarting SolidWorks only when it holds at least this share of the commit in use
+SW_SHARE = 0.4
+
+
+def figures(sw_memory, commit) -> dict:
+    """Rounded figures for get_status; missing readings come back as None."""
+    sw_memory = sw_memory or {}
+    commit = commit or {}
+    def gb(value):
+        return None if value is None else round(value / GB, 2)
+    out = {"solidworks_committed_gb": gb(sw_memory.get("private")),
+           "solidworks_in_ram_gb": gb(sw_memory.get("working_set")),
+           "system_commit_free_gb": gb(commit.get("free")),
+           "system_commit_limit_gb": gb(commit.get("limit"))}
+    out["low"] = warning(sw_memory, commit) is not None
+    return out
+
+
+def warning(sw_memory, commit) -> "str | None":
+    """A warning when the commit left is low, else None."""
+    if not commit or commit.get("free") is None or not commit.get("limit"):
+        return None
+    free, limit = commit["free"], commit["limit"]
+    if free >= max(FREE_FLOOR, FREE_SHARE * limit):
+        return None
+    held = (sw_memory or {}).get("private")
+    head = (f"Memory is nearly used up: {free / GB:.1f} GB of the system's {limit / GB:.1f} GB commit limit "
+            "is left; SolidWorks may stop with 'Windows resources are very low' and refuse commands.")
+    if held and held >= SW_SHARE * (limit - free):
+        in_ram = (sw_memory.get("working_set") or 0) / GB
+        return (f"{head} SolidWorks holds {held / GB:.1f} GB of it ({in_ram:.1f} GB in RAM) and gives little "
+                "back when documents close. Save your work and call restart_solidworks.")
+    return (f"{head} SolidWorks holds {(held or 0) / GB:.1f} GB of it, so restarting it frees little: "
+            "close other programs.")
+
+
+def restart_refusal(documents) -> "str | None":
+    """Why SolidWorks may not be restarted now: documents with unsaved
+    changes or never saved. documents: dicts with title, path, modified."""
+    unsaved = [d["title"] for d in documents if d.get("modified") or not d.get("path")]
+    if not unsaved:
+        return None
+    return ("These documents have unsaved changes or were never saved, so SolidWorks is not restarted "
+            f"(closing would lose them): {', '.join(unsaved)}. Save them (save_part / save_assembly) or "
+            "close them first.")
+
+
+def reopen_list(documents) -> list:
+    """(path, read_only) of the documents open in windows, the active one
+    last (it ends up in front)."""
+    shown = [d for d in documents if d.get("visible") and d.get("path")]
+    shown.sort(key=lambda d: bool(d.get("active")))
+    return [(d["path"], bool(d.get("read_only"))) for d in shown]

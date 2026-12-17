@@ -172,3 +172,87 @@ def private_bytes() -> "int | None":
         return int(counters.PrivateUsage)
     except Exception:  # noqa: BLE001 - diagnostics only
         return None
+
+
+class _MemoryStatus(ctypes.Structure):
+    _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32),
+                ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64),
+                ("ullTotalVirtual", ctypes.c_uint64), ("ullAvailVirtual", ctypes.c_uint64),
+                ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+
+
+_PROCESS_QUERY_INFORMATION = 0x0400
+_PROCESS_VM_READ = 0x0010
+
+
+def process_memory(pid) -> "dict | None":
+    """Committed (private) bytes and working set of the process `pid`."""
+    if sys.platform != "win32" or not pid:
+        return None
+    try:
+        kernel32, psapi = _libs()
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_INFORMATION | _PROCESS_VM_READ, False, int(pid))
+        if not handle:
+            handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return None
+        try:
+            counters = _MemoryCounters()
+            counters.cb = ctypes.sizeof(counters)
+            if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                return None
+            return {"private": int(counters.PrivateUsage), "working_set": int(counters.WorkingSetSize)}
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - diagnostics only
+        return None
+
+
+def system_commit() -> "dict | None":
+    """The system's commit charge: bytes still free and the limit (RAM + page file)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        status = _MemoryStatus()
+        status.dwLength = ctypes.sizeof(status)
+        if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status)):
+            return None
+        return {"free": int(status.ullAvailPageFile), "limit": int(status.ullTotalPageFile)}
+    except Exception:  # noqa: BLE001 - diagnostics only
+        return None
+
+
+_SYNCHRONIZE = 0x00100000
+
+
+def wait_for_exit(pid, timeout_s) -> bool:
+    """True once process `pid` has ended (or no longer exists), False after
+    timeout_s. Waits on the process handle: the image path stays readable while
+    any handle to an ended process is open."""
+    if sys.platform != "win32" or not pid:
+        return True
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenProcess(_SYNCHRONIZE, False, int(pid))
+    if not handle:
+        return True  # gone already
+    try:
+        return kernel32.WaitForSingleObject(handle, int(timeout_s * 1000)) == 0  # WAIT_OBJECT_0
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def launch_detached(exe) -> None:
+    """Start `exe` so that it does not end with this server: out of the
+    server's job object when the job allows that, else through Explorer, whose
+    child it then is."""
+    import subprocess
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen([exe], close_fds=True, creationflags=flags | 0x01000000)  # CREATE_BREAKAWAY_FROM_JOB
+    except OSError:
+        subprocess.Popen(["explorer.exe", exe], close_fds=True, creationflags=flags)

@@ -31,7 +31,7 @@ import pythoncom
 import win32com.client
 import win32gui
 
-from . import __version__, binding, doc_limit, free_sketch, procinfo
+from . import __version__, binding, doc_limit, free_sketch, memory, procinfo
 from .constants import (
     FEATURE_ERRORS,
     DRAWING_FORMATS,
@@ -86,6 +86,7 @@ from .constants import (
     SW_MARK_MIRROR_PLANE,
     SW_MATE_ALIGN_CLOSEST,
     SW_MOVE_BEFORE,
+    SW_OPEN_DOC_READ_ONLY,
     SW_OPEN_DOC_SILENT,
     SW_PREF_DEFAULT_TEMPLATE_ASSEMBLY,
     SW_PREF_DEFAULT_TEMPLATE_PART,
@@ -486,7 +487,80 @@ class SolidWorksSession:
             "revision": self._revision(),
             "active_document": active_title,
             "current_part": self._model.GetTitle() if self._model is not None else None,
+            "memory": memory.figures(procinfo.process_memory(self.pid), procinfo.system_commit()),
         }
+
+    def memory_warning(self) -> "str | None":
+        """memory.warning for this SolidWorks, None when memory is fine or unreadable."""
+        try:
+            return memory.warning(procinfo.process_memory(self.pid), procinfo.system_commit())
+        except Exception:  # noqa: BLE001 - a diagnostic must not break the call it rides on
+            return None
+
+    _RESTART_EXIT_S = 120
+    _RESTART_START_S = 300
+
+    def restart_solidworks(self) -> dict:
+        """Quit SolidWorks, start it again and reopen the documents that were
+        open in windows, the active one in front. The only way to give back
+        the memory its heap grew to (see memory.py).
+
+        Refused while any document has unsaved changes or was never saved:
+        quitting would lose them. Takes about a minute; past the 2-minute call
+        limit, answer_dialog(wait_s=...) waits for it.
+        """
+        sw = self._ensure()
+        active = binding.wrap(sw.ActiveDoc, self._mod.IModelDoc2)
+        active = active.GetTitle() if active is not None else None
+        documents = [{**self._document_entry(d), "active": d.GetTitle() == active,
+                      "read_only": bool(d.IsOpenedReadOnly())} for d in self._open_documents()]
+        refusal = memory.restart_refusal(documents)
+        if refusal:
+            raise SolidWorksError(refusal)
+        reopen = memory.reopen_list(documents)
+        before = memory.figures(procinfo.process_memory(self.pid), procinfo.system_commit())
+        pid, exe = self.pid, procinfo.image_path(self.pid)
+        if not exe:
+            raise SolidWorksError("Could not read where SLDWORKS.exe is installed, so SolidWorks is not quit.")
+        self._model = None
+        self._to_wake = []  # views of the old SolidWorks: nothing to switch back on
+        try:
+            sw.CommandInProgress = False
+        except pythoncom.com_error:
+            pass
+        sw.ExitApp()
+        self._sw = None
+        if not procinfo.wait_for_exit(pid, self._RESTART_EXIT_S):
+            raise SolidWorksError(f"SolidWorks (pid {pid}) did not quit within {self._RESTART_EXIT_S} s; "
+                                  "a dialog may be waiting in it (list_dialogs). Nothing was restarted.")
+        procinfo.launch_detached(exe)
+        deadline = time.time() + self._RESTART_START_S
+        while True:
+            try:
+                self.connect()
+                if bool(getattr(self._sw, "StartupProcessCompleted", True)):
+                    break
+            except (SolidWorksError, pythoncom.com_error):
+                pass
+            if time.time() > deadline:
+                raise SolidWorksError(f"SolidWorks was started ({exe}) but did not answer within "
+                                      f"{self._RESTART_START_S} s. Reconnect when it is up; reopen: {reopen}")
+            time.sleep(2)
+        opened, failed = [], []
+        for path, read_only in reopen:
+            doc_type = {".sldprt": SW_DOC_PART, ".sldasm": SW_DOC_ASSEMBLY}.get(os.path.splitext(path)[1].lower(),
+                                                                                  SW_DOC_DRAWING)
+            options = SW_OPEN_DOC_SILENT | (SW_OPEN_DOC_READ_ONLY if read_only else 0)
+            result = self._sw.OpenDoc6(path, doc_type, options, "", 0, 0)
+            doc = binding.wrap(result[0] if isinstance(result, tuple) else result, self._mod.IModelDoc2)
+            (opened if doc is not None else failed).append(path)
+            if doc is not None:
+                self._model = doc
+        if self._model is not None:
+            self._sw.ActivateDoc3(self._model.GetTitle(), False, SW_DONT_REBUILD_ACTIVE_DOC, 0)
+        self._previous_active = None
+        return {"ok": not failed, "reopened": opened, "failed": failed, "memory_before": before,
+                "memory_after": memory.figures(procinfo.process_memory(self.pid), procinfo.system_commit())}
 
     def describe_installation(self) -> dict:
         """What differs between SolidWorks installations: release, language,
@@ -4355,6 +4429,7 @@ class SolidWorksSession:
         "get_bounding_box", "list_faces", "list_edges", "list_bodies", "list_components",
         "measure_distance", "get_assembly_bounding_box", "check_interference",
         "run_python",  # rolls nothing back: a script that fails reports, the agent decides
+        "restart_solidworks",  # no part to roll back: SolidWorks itself is replaced
     })
 
     # A link into a SolidWorks that is gone (restarted or closed): RPC server

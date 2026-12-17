@@ -436,14 +436,15 @@ Times below are from a 2033-component, 212-mate assembly on SOLIDWORKS 2021.
   arbitrary planes (a person's planes work in `add_mirror` and
   `cut_profile_through_plane`), free arcs inside polygon profiles (round corners with
   `corner_radii_mm`; other curves need revolves, splines, slots or holes).
-- SolidWorks' memory grows over long sessions. If it warns about low memory,
-  save your work and restart SolidWorks. Never restart it during a run: the COM
-  connection breaks and every later call fails.
-- Every open document holds windows. With some 40 parts open (an assembly's
-  parts plus the ones you built), SolidWorks stops with "Windows resources are
-  very low; close some documents" and the next open fails. Save, close all
-  (`sw.CloseAllDocuments(True)` in `run_python`) and reopen only the document
-  you work on.
+- SolidWorks' heap grows over long sessions and is not given back. When the
+  system's commit charge runs out, SolidWorks stops with "Windows resources
+  are very low" (measured at such a warning: 34 GB committed by SolidWorks,
+  2.6 GB of 49.8 GB left, GDI and USER objects near 2,000 of 10,000; closing
+  documents freed 0.1-0.2 GB). `get_status` shows `memory`, and every result carries
+  `memory_warning` before that point. Then save your work and call
+  `restart_solidworks`: it quits, starts SolidWorks again and reopens the
+  documents that were open in windows. Never quit SolidWorks any other way
+  during a run: the COM connection breaks and every later call fails.
 - Close documents you no longer need; saving over a file that is still open in
   SolidWorks fails. With no current document, `close_part` closes SolidWorks'
   active one if it is saved; `get_status` shows which one that is.

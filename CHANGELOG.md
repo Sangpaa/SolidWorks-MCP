@@ -5,6 +5,23 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (memory)
+- Measured after a session that showed "Windows resources are very low"
+  twice: SolidWorks held 34 GB committed (allocations of 1-4 GB, 3.2 GB in
+  RAM) and 2.6 GB of a 49.8 GB commit limit was left, while GDI and USER
+  objects stayed near 2,000 of 10,000 and closing documents gave back
+  0.1-0.2 GB. The commit limit is the inferred cause; which operation
+  committed the memory is not yet known.
+- `get_status` reports `memory` (SolidWorks committed and in RAM, system
+  commit free and limit, `low`). Every tool result carries `memory_warning`
+  when less than 6 GB or 12 % of the commit limit is left; it advises a
+  restart only when SolidWorks holds at least 40 % of the commit in use.
+- `restart_solidworks` quits SolidWorks, starts it again and reopens the
+  documents that were open in windows (read-only ones read-only), the active
+  one in front. It is refused while any document has unsaved changes or was
+  never saved, and starts SolidWorks outside the server's job so it outlives
+  the server.
+
 ### Added (document limit)
 - At most 8 documents may be open in SolidWorks windows at once
   (`SOLIDWORKS_MCP_MAX_OPEN_DOCUMENTS`; 0 turns it off). `new_part`,
