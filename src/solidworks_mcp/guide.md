@@ -383,9 +383,10 @@ Times below are from a 2033-component, 212-mate assembly on SOLIDWORKS 2021.
 - Start with `list_components(boxes=False)`: names, state (resolved /
   lightweight / suppressed), hidden, placement, and every mate with its error,
   in about a second. Boxes cost several seconds more.
-- Narrow the slow checks: use `check_interference(components=[...])`, not the
-  whole assembly (70 s), and `measure_distance` between the sub-assemblies you
-  care about.
+- `check_interference(components=[...])` filters the report to pairs inside
+  the list; SolidWorks still checks the whole assembly (70 s), so it does not
+  save time. Use `measure_distance` between the sub-assemblies you care about
+  for a fast check.
 - For anything no tool covers, use `run_python`. Keep what it builds in
   variables, which persist between calls, and reuse them. Walking all 2033
   components for names and transforms takes under 1 s. Examples:

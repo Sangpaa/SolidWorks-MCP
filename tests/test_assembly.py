@@ -237,6 +237,53 @@ def test_overlap_is_reported_with_its_volume(assembly, blocks):
     assert clash["volume_mm3"] == pytest.approx(5 * 20 * 10, abs=0.01)
 
 
+def _origin_mm(session, name):
+    asm = session._require_assembly()
+    component = session._component_by_name(asm, name)
+    data = list(binding.wrap(component.Transform2, session._mod.IMathTransform).ArrayData)
+    return [round(v * 1000, 4) for v in data[9:12]]
+
+
+def test_a_listed_interference_check_leaves_components_in_place_and_sees_a_new_pose(assembly, blocks):
+    # SetComponentsAndTransforms(list, None) moved the components and the next
+    # call checked them where the previous call had left them: an overlap made
+    # after the first check went unseen, and a part was reported inside another
+    # it was nowhere near.
+    two_blocks(assembly, blocks, b_at=(100.0, 0.0, 0.0))
+    names = ["block_a-1", "block_b-1"]
+    assert assembly.check_interference(names)["count"] == 0
+    assert _origin_mm(assembly, "block_b-1") == pytest.approx([100.0, 0.0, 0.0], abs=1e-3)
+
+    assembly.set_component_transform("block_b", 35.0, 0.0, 0.0)
+    clashes = assembly.check_interference(names)
+
+    assert clashes["count"] == 1
+    assert clashes["interferences"][0]["volume_mm3"] == pytest.approx(5 * 20 * 10, abs=0.01)
+    assert _origin_mm(assembly, "block_b-1") == pytest.approx([35.0, 0.0, 0.0], abs=1e-3)
+    assert _origin_mm(assembly, "block_a-1") == pytest.approx([0.0, 0.0, 0.0], abs=1e-3)
+
+
+def test_a_listed_interference_check_reports_only_pairs_within_the_list(assembly, blocks):
+    # SetComponentsAndTransforms accepted a list and SolidWorks still returned
+    # every overlapping pair of the assembly, so a clash between unlisted
+    # components was reported as one between the listed ones.
+    two_blocks(assembly, blocks, b_at=(35.0, 0.0, 0.0))        # block_b-1 5 mm into block_a
+    assembly.insert_component(blocks["block_b"], 200.0, 0.0, 0.0)   # block_b-2 far away
+    assert assembly.check_interference()["count"] == 1
+    assert assembly.check_interference(["block_a-1", "block_b-2"])["count"] == 0
+    listed = assembly.check_interference(["block_a-1", "block_b-1"])
+    assert listed["count"] == 1
+    assert listed["interferences"][0]["volume_mm3"] == pytest.approx(5 * 20 * 10, abs=0.01)
+
+
+def test_a_whole_assembly_interference_check_leaves_components_in_place(assembly, blocks):
+    two_blocks(assembly, blocks, b_at=(35.0, 0.0, 0.0))
+    assert assembly.check_interference()["count"] == 1
+    assembly.set_component_transform("block_b", 100.0, 0.0, 0.0)
+    assert assembly.check_interference()["count"] == 0
+    assert _origin_mm(assembly, "block_b-1") == pytest.approx([100.0, 0.0, 0.0], abs=1e-3)
+
+
 # --- measurement --------------------------------------------------------------
 
 

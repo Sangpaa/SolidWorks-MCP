@@ -7285,9 +7285,12 @@ class SolidWorksSession:
         disjoint overlapping lump separately, so the lumps are summed per
         component pair and counted as `regions`.
 
-        components: names or paths ('Leg-1', 'Leg-1/Knee-1') to check among
-        themselves only. The whole of a large assembly took 70 s; a few of its
-        components take a fraction of that.
+        components: names or paths ('Leg-1', 'Leg-1/Knee-1'); only pairs whose
+        components all lie in that list (a sub-assembly counts with everything
+        inside it) are reported. SolidWorks checks the whole assembly either way:
+        SetComponentsAndTransforms accepted a list (returned true) and still
+        reported every pair of a 70-component assembly, so the list filters the
+        result and does not make the check faster.
         """
         asm = self._require_assembly()
         chosen = [self._component_by_name(asm, name) for name in components or ()]
@@ -7300,14 +7303,20 @@ class SolidWorksSession:
         manager.TreatCoincidenceAsInterference = False
         manager.TreatSubAssembliesAsComponents = True
         manager.IncludeMultibodyPartInterferences = False
-        if chosen:
-            manager.UseTransform = False
-            listed = win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH,
-                                             [c._oleobj_ for c in chosen])
-            if not manager.SetComponentsAndTransforms(listed, None):
-                manager.Done()
-                raise SolidWorksError("SolidWorks would not limit the interference check to "
-                                      f"{', '.join(c.Name2 for c in chosen)}.")
+        # The detection manager moves top-level components (20 of a
+        # 70-component assembly) and leaves them moved after Done(). A later
+        # check then ran on those positions: a hip actuator was reported
+        # 285 cm3 inside a stair it was nowhere near. So every top-level
+        # component is put back where it was afterwards.
+        # SetComponentsAndTransforms did not narrow the check (see docstring):
+        # with or without transforms, UseTransform before or after, every pair
+        # of the assembly came back. The list is applied to the result instead.
+        placed = self._top_level_transforms(asm)
+        wanted = [c.Name2 for c in chosen]
+
+        def in_list(name: str) -> bool:
+            return any(name == w or name.startswith(w + "/") for w in wanted)
+
         pairs = {}
         try:
             found = manager.GetInterferences()
@@ -7317,16 +7326,41 @@ class SolidWorksSession:
                 names = tuple(sorted(
                     binding.wrap(c, self._mod.IComponent2).Name2 for c in (components or [])
                 ))
+                if wanted and not all(in_list(n) for n in names):
+                    continue
                 entry = pairs.setdefault(
                     names, {"components": list(names), "volume_mm3": 0.0, "regions": 0})
                 entry["volume_mm3"] += interference.Volume * 1e9
                 entry["regions"] += 1
         finally:
             manager.Done()
+            self._restore_transforms(placed)
         result = sorted(pairs.values(), key=lambda e: -e["volume_mm3"])
         for entry in result:
             entry["volume_mm3"] = round(entry["volume_mm3"], 4)
         return {"ok": True, "count": len(result), "interferences": result}
+
+    def _top_level_transforms(self, asm) -> list:
+        """(component, its Transform2) for every top-level component."""
+        placed = []
+        for item in (asm.GetComponents(True) or []):
+            component = binding.wrap(item, self._mod.IComponent2)
+            try:
+                placed.append((component, component.Transform2))
+            except Exception:  # a suppressed or lightweight component has none
+                continue
+        return placed
+
+    def _restore_transforms(self, placed: list) -> None:
+        """Put components back where _top_level_transforms found them."""
+        for component, transform in placed:
+            if transform is None:
+                continue
+            try:
+                component.Transform2 = transform
+            except Exception:  # fixed or mated: SolidWorks keeps its own place
+                continue
+        self._require_model().GraphicsRedraw2()
 
     @_reads_only
     def measure_distance(self, component_a: str, component_b: str | None = None,

@@ -1324,8 +1324,9 @@ async def check_interference(components: list[str] | None = None) -> dict:
 
     Touching faces do not count (a bed standing on the floor is fine); only real
     overlapping material does. count == 0 means the assembly is clash-free.
-    components (names or paths like 'Leg-1/Knee-1') checks only those among
-    themselves: much faster than the whole of a large assembly.
+    components (names or paths like 'Leg-1/Knee-1') reports only pairs among
+    those (a sub-assembly includes its parts). The whole assembly is checked
+    either way, so it is not faster.
     """
     return await _call(_session.check_interference, components)
 

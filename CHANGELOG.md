@@ -6,6 +6,22 @@ All notable changes to this project are documented here. This project follows
 ## [Unreleased]
 
 ### Fixed
+- `check_interference(components=[...])` reported pairs outside the list.
+  `SetComponentsAndTransforms` returned true and SolidWorks still returned
+  every pair of the assembly (33 pairs from a list of 4 components in a
+  70-component assembly). The report is now filtered to pairs whose components
+  all lie in the list; a sub-assembly includes its parts. The check is not
+  faster with a list any more, because SolidWorks never narrowed it.
+- `check_interference` no longer moves components or checks stale positions.
+  SolidWorks' interference manager left every top-level component of a
+  21-component assembly (with a sub-assembly) moved after `Done()`. With a
+  component list and `SetComponentsAndTransforms(list, None)`, the next call
+  checked the parts where the previous one had left them: a hip actuator was
+  reported 285 cm3 inside a stair it did not touch, and feet standing on the
+  treads were reported clear. The current transforms are now passed explicitly,
+  and every top-level component is put back afterwards. The two-block
+  regression tests pass on both the old and the new code. The fault was
+  reproduced only in the larger assembly.
 - 'The interface is unknown' (RPC_S_UNKNOWN_IF, -2147023179) from a stale
   SolidWorks link or current document is now treated like the other
   gone-link errors: the server forgets the document, or reconnects, instead of
