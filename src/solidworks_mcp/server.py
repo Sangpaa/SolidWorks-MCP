@@ -236,16 +236,17 @@ async def get_status() -> dict:
 
 
 @mcp.tool()
-async def restart_solidworks() -> dict:
+async def restart_solidworks(discard_unsaved: bool = False) -> dict:
     """Quit SolidWorks, start it again and reopen the documents that were open in windows.
 
     The cure for `memory_warning` / 'Windows resources are very low': SolidWorks'
     heap grows over a long session and only a restart gives it back. Refused
-    while any document has unsaved changes or was never saved. Takes about a
+    while any document has unsaved changes or was never saved, unless
+    discard_unsaved=True (those changes are lost). Takes about a
     minute (more for large assemblies); past the 2-minute call limit,
     answer_dialog(wait_s=...) waits for it. Returns memory before and after.
     """
-    return await _call(_session.restart_solidworks)
+    return await _call(_session.restart_solidworks, discard_unsaved)
 
 
 @mcp.tool()

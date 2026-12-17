@@ -5,6 +5,21 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed (memory)
+- Found what grows SolidWorks' memory: in a fresh SolidWorks (3.1 GB),
+  rendering 89 frames of the 200-document WalkON v4 assembly (components
+  moved, two screenshots a frame) grew its committed memory to 22.4 GB in
+  12 minutes and left 1.6 GB of the system's commit. Moving and redrawing
+  grew nothing measurable; each screenshot did, through its four document
+  SetUserPreferenceToggle calls for the plane/axis display (also when they set
+  the value it already had), never given back. `screenshot` now changes the
+  toggles only when they are on: the same render grew 3-4 MB a frame instead
+  of 144-174 MB, and ran 15 % faster.
+- `get_status` lists `memory.growth_by_tool`: how much each tool grew
+  SolidWorks' committed memory over the session, biggest first.
+- `restart_solidworks(discard_unsaved=True)` restarts even with unsaved
+  changes (they are lost); read-only documents never block a restart.
+
 ### Added (memory)
 - Measured after a session that showed "Windows resources are very low"
   twice: SolidWorks held 34 GB committed (allocations of 1-4 GB, 3.2 GB in

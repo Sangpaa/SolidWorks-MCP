@@ -31,6 +31,14 @@ def test_unsaved_or_never_saved_documents_block_a_restart():
     message = memory.restart_refusal(docs)
     assert "b.SLDPRT" in message and "Part3" in message and "a.SLDASM" not in message
     assert memory.restart_refusal(docs[:1]) is None
+    assert memory.restart_refusal([{"title": "ref.SLDASM", "path": "C:/ref.SLDASM", "modified": True,
+                                    "read_only": True}]) is None
+
+
+def test_growth_table_puts_the_biggest_grower_first():
+    rows = memory.growth_table({"screenshot": [100, 7 * GB], "get_status": [5, 0], "unused": [0, 0]})
+    assert [r["tool"] for r in rows] == ["screenshot", "get_status"]
+    assert rows[0]["per_call_mb"] == round(7 * GB / 100 / 2 ** 20, 1)
 
 
 def test_windows_are_reopened_with_the_active_one_last():

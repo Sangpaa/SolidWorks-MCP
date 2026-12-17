@@ -1,5 +1,18 @@
 """When SolidWorks is about to run out of memory, and what to say about it.
 
+Reproduced on SOLIDWORKS 2021 in a freshly started SolidWorks (3.1 GB
+committed): rendering a 48-frame walk and a 41-frame sit of the 200-document
+WalkON v4 assembly, each frame moving components with Transform2 and taking
+two screenshots, grew it to 22.4 GB in about 12 minutes, 0.07-0.15 GB a
+frame, and the system's commit fell to 1.6 GB free. Moving components and
+redrawing grew nothing measurable; the screenshot did, through the four
+document SetUserPreferenceToggle calls hiding and restoring the plane/axis
+display, also when the value did not change. With those calls left out when
+the planes are off, the same render grew 3-4 MB a frame instead of 144-174 MB
+(four alternating 12-frame blocks each). The memory went to one SolidWorks
+heap arena and was not given back when documents closed; only a restart frees
+it. On an empty part the calls grew nothing. The earlier account follows.
+
 Measured on SOLIDWORKS 2021 after a ten-hour session that had shown "Windows
 resources are very low" twice: SLDWORKS.exe had 34 GB committed (allocations
 of 1-4 GB, 3.2 GB of it in RAM; sampled pages of the large ones were 3 %
@@ -53,12 +66,21 @@ def warning(sw_memory, commit) -> "str | None":
 def restart_refusal(documents) -> "str | None":
     """Why SolidWorks may not be restarted now: documents with unsaved
     changes or never saved. documents: dicts with title, path, modified."""
-    unsaved = [d["title"] for d in documents if d.get("modified") or not d.get("path")]
+    unsaved = [d["title"] for d in documents
+               if not d.get("read_only") and (d.get("modified") or not d.get("path"))]
     if not unsaved:
         return None
     return ("These documents have unsaved changes or were never saved, so SolidWorks is not restarted "
             f"(closing would lose them): {', '.join(unsaved)}. Save them (save_part / save_assembly) or "
-            "close them first.")
+            "close them first, or pass discard_unsaved=True to lose the changes.")
+
+
+def growth_table(growth) -> list:
+    """{tool: [calls, bytes]} as rows, the tool that grew SolidWorks' commit most first."""
+    rows = [{"tool": tool, "calls": calls, "grew_gb": round(grown / GB, 2),
+             "per_call_mb": round(grown / calls / 2 ** 20, 1)}
+            for tool, (calls, grown) in growth.items() if calls]
+    return sorted(rows, key=lambda r: -r["grew_gb"])
 
 
 def reopen_list(documents) -> list:

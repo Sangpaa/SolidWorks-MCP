@@ -266,6 +266,7 @@ class SolidWorksSession:
         self.pid = None        # SolidWorks' process id: the dialog watch reads its windows
         self._py_stop = threading.Event()  # set by stop_python from the event loop's thread
         self._guard_depth = 0  # inside run_guarded
+        self._memory_growth = {}  # tool name -> [calls, bytes SolidWorks' commit grew]
         self._previous_active = None  # title of the document a call took the front from
 
     # --- connection -----------------------------------------------------------
@@ -487,7 +488,8 @@ class SolidWorksSession:
             "revision": self._revision(),
             "active_document": active_title,
             "current_part": self._model.GetTitle() if self._model is not None else None,
-            "memory": memory.figures(procinfo.process_memory(self.pid), procinfo.system_commit()),
+            "memory": {**memory.figures(procinfo.process_memory(self.pid), procinfo.system_commit()),
+                       "growth_by_tool": memory.growth_table(self._memory_growth)},
         }
 
     def memory_warning(self) -> "str | None":
@@ -500,13 +502,14 @@ class SolidWorksSession:
     _RESTART_EXIT_S = 120
     _RESTART_START_S = 300
 
-    def restart_solidworks(self) -> dict:
+    def restart_solidworks(self, discard_unsaved: bool = False) -> dict:
         """Quit SolidWorks, start it again and reopen the documents that were
         open in windows, the active one in front. The only way to give back
         the memory its heap grew to (see memory.py).
 
         Refused while any document has unsaved changes or was never saved:
-        quitting would lose them. Takes about a minute; past the 2-minute call
+        quitting would lose them; discard_unsaved=True quits anyway and loses
+        them (a read-only document's changes never block: they cannot be saved). Takes about a minute; past the 2-minute call
         limit, answer_dialog(wait_s=...) waits for it.
         """
         sw = self._ensure()
@@ -514,7 +517,7 @@ class SolidWorksSession:
         active = active.GetTitle() if active is not None else None
         documents = [{**self._document_entry(d), "active": d.GetTitle() == active,
                       "read_only": bool(d.IsOpenedReadOnly())} for d in self._open_documents()]
-        refusal = memory.restart_refusal(documents)
+        refusal = None if discard_unsaved else memory.restart_refusal(documents)
         if refusal:
             raise SolidWorksError(refusal)
         reopen = memory.reopen_list(documents)
@@ -523,11 +526,14 @@ class SolidWorksSession:
         if not exe:
             raise SolidWorksError("Could not read where SLDWORKS.exe is installed, so SolidWorks is not quit.")
         self._model = None
+        self._memory_growth = {}  # the new SolidWorks starts from nothing
         self._to_wake = []  # views of the old SolidWorks: nothing to switch back on
         try:
             sw.CommandInProgress = False
         except pythoncom.com_error:
             pass
+        if discard_unsaved:
+            sw.CloseAllDocuments(True)  # ExitApp would ask about each unsaved one
         sw.ExitApp()
         self._sw = None
         if not procinfo.wait_for_exit(pid, self._RESTART_EXIT_S):
@@ -4379,6 +4385,7 @@ class SolidWorksSession:
         """
         if not self._guard_depth:
             self._previous_active = None
+        before = procinfo.process_memory(self.pid) if not self._guard_depth else None
         self._guard_depth += 1
         try:
             self._reattach_if_gone()
@@ -4403,6 +4410,17 @@ class SolidWorksSession:
             self._guard_depth -= 1
             if not self._guard_depth:
                 self._bring_back_previous_active()
+                self._note_memory_growth(getattr(fn, "__name__", "?"), before)
+
+    def _note_memory_growth(self, tool, before) -> None:
+        """Add what this call grew SolidWorks' committed memory by to the tally
+        get_status shows, so a session that ran out can tell which tool did it."""
+        after = procinfo.process_memory(self.pid)
+        if not before or not after or tool == "restart_solidworks":
+            return
+        entry = self._memory_growth.setdefault(tool, [0, 0])
+        entry[0] += 1
+        entry[1] += after["private"] - before["private"]
 
     def _bring_back_previous_active(self) -> None:
         """Make the document a call took the front from the active one again,
@@ -6313,10 +6331,16 @@ class SolidWorksSession:
             model = self._require_model()
             extension = binding.wrap(model.Extension, self._mod.IModelDocExtension)
             if not show_planes:  # planes and axes run through the part and hide its shape
+                # Only touch what is on: on a 200-document assembly these calls grew
+                # SolidWorks' committed memory 144-174 MB a rendered frame (two shots),
+                # never given back, also when they set the value it had; 3-4 MB
+                # without them (memory.py).
                 for toggle in (SW_TOGGLE_DISPLAY_PLANES, SW_TOGGLE_DISPLAY_AXES):
-                    shown[toggle] = bool(extension.GetUserPreferenceToggle(toggle, 0))
-                    extension.SetUserPreferenceToggle(toggle, 0, False)
-                model.GraphicsRedraw2()
+                    if extension.GetUserPreferenceToggle(toggle, 0):
+                        shown[toggle] = True
+                        extension.SetUserPreferenceToggle(toggle, 0, False)
+                if shown:
+                    model.GraphicsRedraw2()
             return self._take_screenshot(model, path, ext, key, zoom_mm, rotation)
         finally:
             for toggle, value in shown.items():
