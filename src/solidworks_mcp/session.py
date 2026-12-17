@@ -31,7 +31,7 @@ import pythoncom
 import win32com.client
 import win32gui
 
-from . import __version__, binding, free_sketch, procinfo
+from . import __version__, binding, doc_limit, free_sketch, procinfo
 from .constants import (
     FEATURE_ERRORS,
     DRAWING_FORMATS,
@@ -514,6 +514,7 @@ class SolidWorksSession:
     def new_part(self) -> dict:
         """Create a new empty part; it becomes the current document."""
         sw = self._ensure()
+        self._guard_document_limit()
         template = sw.GetUserPreferenceStringValue(SW_PREF_DEFAULT_TEMPLATE_PART)
         model = None
         if template and os.path.isfile(template):
@@ -544,6 +545,30 @@ class SolidWorksSession:
 
     _DOC_TYPES = {SW_DOC_PART: "part", SW_DOC_ASSEMBLY: "assembly", SW_DOC_DRAWING: "drawing"}
 
+    def _document_limit(self) -> int:
+        try:
+            return doc_limit.limit_from_env()
+        except ValueError as exc:
+            raise SolidWorksError(str(exc)) from None
+
+    def _open_in_window(self, abs_path: str) -> bool:
+        """Whether the file at abs_path is open in a window of its own (not only
+        loaded, hidden, by an open assembly)."""
+        target = os.path.normcase(os.path.abspath(abs_path))
+        return any(os.path.normcase(d.GetPathName() or "") == target and bool(d.Visible)
+                   for d in self._open_documents())
+
+    def _guard_document_limit(self, abs_path: str | None = None) -> None:
+        """Refuse to open one more document window past the limit (doc_limit).
+        A file already open in a window adds none and passes."""
+        limit = self._document_limit()
+        if limit <= 0 or (abs_path is not None and self._open_in_window(abs_path)):
+            return
+        visible = [(d.GetTitle(), bool(d.GetSaveFlag())) for d in self._open_documents() if d.Visible]
+        message = doc_limit.refusal(visible, limit)
+        if message:
+            raise SolidWorksError(message)
+
     def _open_documents(self) -> list:
         return [binding.wrap(d, self._mod.IModelDoc2) for d in (self._ensure().GetDocuments() or ())]
 
@@ -561,7 +586,8 @@ class SolidWorksSession:
         active = active.GetTitle() if active is not None else None
         out = [{**self._document_entry(d), "current": d.GetTitle() == current, "active": d.GetTitle() == active}
                for d in self._open_documents()]
-        return {"ok": True, "count": len(out), "documents": out}
+        return {"ok": True, "count": len(out), "windows": sum(1 for d in out if d["visible"]),
+                "window_limit": self._document_limit(), "documents": out}
 
     def activate_document(self, title: str) -> dict:
         """Make an open document current again by its title (list_documents),
@@ -577,6 +603,12 @@ class SolidWorksSession:
         self._require_model()  # SolidWorks' active document too
         self._previous_active = None  # asked for: it stays in front after the call
         return {"ok": True, "current": self._model.GetTitle(), **self._document_entry(self._model)}
+
+    def _close_window_of(self, abs_path: str) -> None:
+        target = os.path.normcase(os.path.abspath(abs_path))
+        for document in self._open_documents():
+            if os.path.normcase(document.GetPathName() or "") == target and bool(document.Visible):
+                self._sw.CloseDoc(document.GetTitle())
 
     def _close_active_document(self) -> dict:
         active = binding.wrap(self._ensure().ActiveDoc, self._mod.IModelDoc2)
@@ -628,6 +660,7 @@ class SolidWorksSession:
         """
         abs_path, imported = self._native_or_neutral(path, "sldprt", "a part", allow_large)
         sw = self._ensure()
+        self._guard_document_limit(None if imported else abs_path)
         if imported:
             model = self._import_document(sw, abs_path, SW_DOC_PART)
             bodies = binding.wrap(model, self._mod.IPartDoc).GetBodies2(SW_BODY_SOLID, True) or ()
@@ -6357,6 +6390,7 @@ class SolidWorksSession:
     def new_assembly(self) -> dict:
         """Create a new empty assembly; it becomes the current document."""
         sw = self._ensure()
+        self._guard_document_limit()
         template = sw.GetUserPreferenceStringValue(SW_PREF_DEFAULT_TEMPLATE_ASSEMBLY)
         model = None
         if template and os.path.isfile(template):
@@ -6377,6 +6411,7 @@ class SolidWorksSession:
         one over _IMPORT_LIMIT_MB is refused unless allow_large."""
         abs_path, imported = self._native_or_neutral(path, "sldasm", "an assembly", allow_large)
         sw = self._ensure()
+        self._guard_document_limit(None if imported else abs_path)
         if imported:
             self._model = self._import_document(sw, abs_path, SW_DOC_ASSEMBLY)
             return {"ok": True, "title": self._model.GetTitle(), "path": abs_path, "imported": True,
@@ -6783,14 +6818,21 @@ class SolidWorksSession:
         # AddComponent5 gives None for a part that is not loaded, so open it
         # silently first and switch back to the assembly before inserting.
         title = self._model.GetTitle()
+        had_window = self._open_in_window(abs_path)
         self._sw.OpenDoc6(abs_path, doc_type, SW_OPEN_DOC_SILENT, "", 0, 0)
         self._sw.ActivateDoc3(title, True, 0, 0)
 
-        comp = binding.wrap(
-            asm.AddComponent5(abs_path, SW_ADD_COMPONENT_CURRENT_CONFIG, "", False, "",
-                              0.0, 0.0, 0.0),
-            self._mod.IComponent2,
-        )
+        try:
+            comp = binding.wrap(
+                asm.AddComponent5(abs_path, SW_ADD_COMPONENT_CURRENT_CONFIG, "", False, "",
+                                  0.0, 0.0, 0.0),
+                self._mod.IComponent2,
+            )
+        finally:
+            if not had_window:
+                # the window OpenDoc6 made: closing it leaves the part loaded, hidden,
+                # for the assembly (checked on SOLIDWORKS 2021), so inserts add no windows
+                self._close_window_of(abs_path)
         if comp is None:
             raise SolidWorksError(
                 f"AddComponent5 returned None for '{abs_path}'. Is it a valid "

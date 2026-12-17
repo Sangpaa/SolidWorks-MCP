@@ -5,6 +5,18 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (document limit)
+- At most 8 documents may be open in SolidWorks windows at once
+  (`SOLIDWORKS_MCP_MAX_OPEN_DOCUMENTS`; 0 turns it off). `new_part`,
+  `new_assembly`, `open_part` and `open_assembly` refuse to open one more and
+  list the open ones; nothing is closed for the user. A file already open in
+  a window passes. Parts an assembly loaded are hidden documents and do not
+  count. `list_documents` reports `windows` and `window_limit`.
+- `insert_component` closes the window its silent open made, so inserting
+  parts adds no windows. The part stays loaded, hidden, and the component
+  stays resolved (checked on SOLIDWORKS 2021).
+- Not covered: documents opened from `run_python`.
+
 ### Fixed
 - `check_interference(components=[...])` reported pairs outside the list.
   `SetComponentsAndTransforms` returned true and SolidWorks still returned

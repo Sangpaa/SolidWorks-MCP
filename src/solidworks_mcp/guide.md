@@ -275,7 +275,10 @@ stray drag in SolidWorks can change the part.
   print or send; `.slddrw` keeps it editable. Save the part first.
 - **Open documents**: `list_documents` lists what SolidWorks has open;
   `activate_document(title)` makes one current again, also a new part that was
-  never saved (after `open_part` and `close_part` on another).
+  never saved (after `open_part` and `close_part` on another). At most 8
+  documents may be open in windows (`SOLIDWORKS_MCP_MAX_OPEN_DOCUMENTS`, 0 = no
+  limit): opening one more is refused with the list, so close one first. Parts
+  an assembly loaded are hidden and do not count.
 - **Assemblies**: `insert_component` puts a part's origin at a point; a
   `.sldasm` goes in whole as a sub-assembly (save an imported servo first).
   `delete_component` takes one out again, with its mates.

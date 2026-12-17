@@ -1010,7 +1010,10 @@ async def list_documents() -> dict:
     """List the documents open in SolidWorks: title, path (empty until saved), type, unsaved changes.
 
     `current` marks the one the tools work on, `active` SolidWorks' own. Parts
-    an open assembly loaded come along, with visible false.
+    an open assembly loaded come along, with visible false. `windows` counts
+    the visible ones against `window_limit`: new_part, new_assembly, open_part
+    and open_assembly refuse a new window past it (SOLIDWORKS_MCP_MAX_OPEN_DOCUMENTS,
+    default 8, 0 = off), and insert_component closes the window it opened.
     """
     return await _call(_session.list_documents)
 
