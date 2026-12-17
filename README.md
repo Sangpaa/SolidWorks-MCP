@@ -15,9 +15,17 @@ it "looks about right".
 > **About this repository.** This is an independent continuation of
 > [hjbaard/SolidWorks-MCP](https://github.com/hjbaard/SolidWorks-MCP) (MIT), maintained at
 > [Sangpaa/SolidWorks-MCP](https://github.com/Sangpaa/SolidWorks-MCP). It includes upstream up to 0.21.0 plus its own additions:
-> `batch`, `run_python` / `stop_python`, dialogs of SolidWorks' helper processes
-> (e.g. the Simulation solver), faster COM access for large assemblies, and notes on driving
-> SOLIDWORKS Simulation. It is **not** published to PyPI: `uvx solidworks-mcp` installs the
+> - `batch` (several calls in one round trip) and `run_python` / `stop_python` (scripts on the
+>   server's own COM connection, stopped when they run away)
+> - faster COM access for large assemblies; `check_interference` that leaves components in place
+> - dialogs of SolidWorks and its helper processes (e.g. the Simulation solver) detected and
+>   answered; reconnecting when SolidWorks restarts or stops answering
+> - a limit on open document windows (`SOLIDWORKS_MCP_MAX_OPEN_DOCUMENTS`, default 8)
+> - memory figures in `get_status`, a `memory_warning` before SolidWorks runs out of commit,
+>   `restart_solidworks`, and screenshots that no longer grow SolidWorks' memory
+> - notes on driving SOLIDWORKS Simulation
+>
+> It is **not** published to PyPI: `uvx solidworks-mcp` installs the
 > upstream package, so install from this repository as shown below.
 >
 > SOLIDWORKS is a registered trademark of Dassault Systèmes. This project is not
