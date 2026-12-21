@@ -321,6 +321,19 @@ def _all_faces(session):
 
 
 def _selections(session, fixed, loads, bolts=(), controls=()):
+    """Resolve every face a study uses, with CommandInProgress set: right after
+    a restart it was not, and finding the clamped faces of six bolts took
+    23 s instead of 2 s (SolidWorks redraws between COM calls)."""
+    switch = getattr(session, "_command_in_progress", None)
+    before = switch(True) if switch else None
+    try:
+        return _resolve(session, fixed, loads, bolts, controls)
+    finally:
+        if switch:
+            switch(before)
+
+
+def _resolve(session, fixed, loads, bolts=(), controls=()):
     session._require_part()
     if not session._part_bodies():
         raise SolidWorksError("Static studies need a solid body.")
@@ -671,6 +684,29 @@ def _results(results, limit, yield_pa, timing=None, reaction=True):
 _FACES_PER_READ = 25
 
 
+def _peak_face(results, faces, indices, node):
+    """'#k' of a face whose nodes include `node` (the peak): read the faces 25
+    at a time, then one by one in the group that holds it. Refine that face
+    with mesh_controls; a fixture, load or contact face there is a sign of a
+    singular edge rather than a stress concentration. (ICWMesh.GetNodeLocation
+    answered 'Parameter not optional' to every call form on SW 2021 SP4.)"""
+    plane = VARIANT(pythoncom.VT_DISPATCH, None)
+    indices = list(indices)
+
+    def holds(group):
+        raw = _checked(results, "GetStressForEntities2", True, VON, STEP, plane,
+                       _dispatch_array([faces[i] for i in group]), MPA)
+        return int(node) in {int(v) for v in list(raw)[0::2]}
+
+    for start in range(0, len(indices), _FACES_PER_READ):
+        group = indices[start:start + _FACES_PER_READ]
+        if holds(group):
+            hits = [i for i in group if holds([i])]
+            return {"node": int(node), "faces": [f"#{i}" for i in hits]}
+    return {"node": int(node), "faces": [], "note": "the peak node is inside the solid, on no face"}
+
+
+
 def _body_stresses(session, results, applied, limit):
     """Peak nodal von Mises on each body's faces and its yield safety factor.
 
@@ -685,18 +721,20 @@ def _body_stresses(session, results, applied, limit):
         faces = [binding.wrap(f, session._mod.IFace2) for f in session._body_faces(by_name[key])]
         # All 262 faces of a frame in one call killed SolidWorks (RPC failed, twice);
         # 25 faces per call read the same body without trouble.
-        stress = []
+        stress, nodes = [], []
         for start in range(0, len(faces), _FACES_PER_READ):
-            raw = _checked(results, "GetStressForEntities2", True, VON, STEP, plane,
-                           _dispatch_array(faces[start:start + _FACES_PER_READ]), MPA)
-            stress += _node_values([float(v) for v in raw])
+            raw = [float(v) for v in _checked(results, "GetStressForEntities2", True, VON, STEP, plane,
+                                              _dispatch_array(faces[start:start + _FACES_PER_READ]), MPA)]
+            stress += _node_values(raw)
+            nodes += [int(n) for n in raw[0::2]]
         if not stress:
             raise SolidWorksError(f"No stress values on body {key}.")
         name, props = applied[key]
         yield_mpa = limit if limit is not None else props["yield_pa"] / 1e6
         peak = max(stress)
         rows.append({"body": key, "material": name, "yield_mpa": yield_mpa, "max_von_mises_mpa": peak,
-                     "factor_of_safety": yield_mpa / peak, "values_read": len(stress)})
+                     "factor_of_safety": yield_mpa / peak, "values_read": len(stress),
+                     "peak_node": nodes[stress.index(peak)]})
     return rows
 
 
@@ -823,6 +861,10 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
     values["applied_force_n"] = applied_f
     if len(applied_bodies) > 1 or contact != "bonded":
         values["contact"] = "global " + ("default (bonded)" if contact == "bonded" else "no penetration")
+    try:
+        values["stress_peak_face"] = _peak_face(results, faces, range(len(faces)), values["stress_node"])
+    except Exception as exc:  # noqa: BLE001 - a location is a hint, not a result
+        values["stress_peak_face"] = {"error": str(exc)}
     if bolt_rows:
         for row in bolt_rows:
             row["forces"] = _connector_forces(results, row["name"])
@@ -831,6 +873,13 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
         # Bodies touch through Simulation's default global contact (bonded).
         bodies = _body_stresses(session, results, applied_bodies, limit)
         lap("body_stresses_s")
+        owners = _face_bodies(session)
+        for row in bodies:
+            try:
+                row["peak_face"] = _peak_face(results, faces, [i for i, b in enumerate(owners) if b == row["body"]],
+                                              row["peak_node"])
+            except Exception as exc:  # noqa: BLE001 - a location is a hint, not a result
+                row["peak_face"] = {"error": str(exc)}
         governing = min(bodies, key=lambda b: b["factor_of_safety"])
         applied, properties = applied_bodies[governing["body"]]
         applied = "; ".join(f"{b['body']}: {b['material']}" for b in bodies)

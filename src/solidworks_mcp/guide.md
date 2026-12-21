@@ -555,6 +555,16 @@ Measured 2026-12-21 on a 133,000-node bonded study (4 mm mesh), each call's
 - Solving took 12-15 s; meshing 4-5 s; plots ~6 s. With contact, the contact
   iterations dominate: use a coarser global mesh with `mesh_controls`.
 
+### Where the peak is
+
+Each study reports `stress_peak_face` and each body `peak_face`: the faces
+(#k, list_faces order) whose nodes include the peak node. A fixture, load or
+bonded/contact face there means a singular edge: its peak grows as that face
+is refined (bar on the frame: 228 MPa at 4 mm, 263 at 3 mm, 308 at 2.5 mm)
+and is not a stress to judge the part by. Refine the faces of real stress
+raisers (fillets, holes, notches) with `mesh_controls`, keep the global
+mesh coarse, and judge joints by bolt forces and bearing stress instead.
+
 ### Implementation notes
 
 The following observations were made on Simulation 2021 (an education

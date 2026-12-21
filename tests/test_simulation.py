@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import itertools
+
 import pytest
 import pythoncom
 
@@ -329,7 +331,7 @@ def case(tmp_path, monkeypatch):
     return session, fake, {**_request(tmp_path), "database": str(library)}
 
 
-def test_two_body_part_gets_body_materials_and_per_body_safety(case):
+def test_two_body_part_gets_body_materials_and_per_body_safety(case, monkeypatch):
     session, fake, request = case
     session.body_names = ("frame", "bar")
     faces_of, facing = session._body_faces, session._planar_faces_facing
@@ -340,6 +342,7 @@ def test_two_body_part_gets_body_materials_and_per_body_safety(case):
         setattr(error, "value", 0) or Dispatch(SolidBodyName=f"Solid Body ({next(names)})", **fake.body.members)))
     peaks = iter([[1, 30.0, 2, 37.2], [3, 300.0, 4, 120.0]] * 2)
     fake.results.members["GetStressForEntities2"] = lambda *a: (setattr(a[-1], "value", 0) or next(peaks))
+    monkeypatch.setattr(sim, "_peak_face", lambda *a: {"faces": []})
     with pytest.raises(SolidWorksError, match="Give body_materials"):
         sim.run_static_study(session, **{**request, "study_name": "Two0"})
     with pytest.raises(SolidWorksError, match="'rod'"):
@@ -784,3 +787,11 @@ def test_second_call_on_an_unchanged_part_reuses_the_analysis_document(case, mon
     session.path.write_bytes(b"changed")
     third = sim.run_static_study(session, **{**request, "study_name": "C"})
     assert asked[-1] is False and third["workspace"]["path"] != first["workspace"]["path"]
+
+
+def test_peak_face_names_the_face_holding_the_peak_node(monkeypatch):
+    reads = {("a",): [1, 5.0, 2, 6.0], ("b",): [3, 7.0, 9, 8.0], ("a", "b"): [1, 5.0, 2, 6.0, 3, 7.0, 9, 8.0]}
+    results = Dispatch(GetStressForEntities2=lambda *a: (setattr(a[-1], "value", 0) or reads[tuple(a[-3])]))
+    monkeypatch.setattr(sim, "_dispatch_array", lambda faces: list(faces))
+    assert sim._peak_face(results, ["a", "b"], [0, 1], 9) == {"node": 9, "faces": ["#1"]}
+    assert sim._peak_face(results, ["a", "b"], [0, 1], 42)["faces"] == []

@@ -5,6 +5,15 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (Simulation: peak location)
+- `stress_peak_face` per study and `peak_face` per body name the faces that
+  hold the peak node, so singular peaks (fixture, load, contact edges) can be
+  told from real stress raisers. ICWMesh.GetNodeLocation answered "Parameter
+  not optional" to every call form on SW 2021 SP4, so faces are found by
+  reading nodal stresses face by face.
+- Face selection runs with CommandInProgress set: resolving six bolts'
+  clamped faces right after a restart took 23 s, now ~2 s.
+
 ### Changed (Simulation: speed)
 - The analysis document is reused across calls while the same SolidWorks runs
   and the source file is unchanged (sha256): no restart and no add-in load,
