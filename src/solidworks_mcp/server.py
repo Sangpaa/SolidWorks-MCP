@@ -1167,7 +1167,9 @@ async def get_simulation_status() -> dict:
 @mcp.tool()
 async def run_static_study(study_name: str, output_dir: str, material: str, fixed_faces: list, loads: list,
                            mesh_sizes_mm: list[float], database: str = "", yield_limit_mpa: float | None = None,
-                           tolerance_ratio: float = 0.05, body_materials: dict | None = None) -> dict:
+                           tolerance_ratio: float = 0.05, body_materials: dict | None = None,
+                           bolts: list | None = None, contact: str = "bonded",
+                           bolt_friction: float | None = None) -> dict:
     """Run linear static SOLIDWORKS Simulation on a copy of the current saved part.
 
     Give a fresh study_name under output_dir. material is a library name, e.g.
@@ -1193,10 +1195,19 @@ async def run_static_study(study_name: str, output_dir: str, material: str, fixe
     material. Touching bodies are bonded (Simulation's global default), '#k'
     counts faces over all bodies as list_faces lists them, and each mesh
     reports per-body peak von Mises and safety factor against that body's yield.
+    Bolted bodies: contact='no_penetration' plus bolts, each a screw
+    {"head_hole": '#6' (clearance hole), "thread": '#143' (tapped hole,
+    coaxial), "preload_n": axial preload, optional head_diameter_mm,
+    shank_diameter_mm, young_gpa (210), poisson (0.28), coupling
+    ('distributed'|'rigid')}. The head sits on the clearance hole's end
+    away from the thread. The clamped faces get a local no-penetration
+    contact, frictionless unless bolt_friction (mu) is given; without
+    friction the preload carries no shear. Each mesh reports the bolts'
+    connector forces.
     """
     return await _call(_session.run_static_study, study_name, output_dir, material, fixed_faces, loads,
                        mesh_sizes_mm, database, yield_limit_mpa, tolerance_ratio, body_materials,
-                       _allow_pending=True)
+                       bolts, contact, bolt_friction, _allow_pending=True)
 
 
 @mcp.tool()

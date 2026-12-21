@@ -598,6 +598,84 @@ def test_second_study_in_same_solidworks_restarts_first(case, monkeypatch):
     assert sim._solver_pid[0] == 4243
 
 
+# --- bolts -----------------------------------------------------------------
+
+_SCREW = {"head_hole": "#6", "thread": "#143", "preload_n": 0}
+
+
+@pytest.mark.parametrize("bolts,contact,match", [
+    ([_SCREW], "bonded", "no_penetration"),
+    ([_SCREW], "glued", "contact is one of"),
+    ([], "no_penetration", "nonempty"),
+    ([{"head_hole": "#6", "thread": "#143"}], "no_penetration", "preload_n"),
+    ([{**_SCREW, "torque_nm": 10}], "no_penetration", "preload_n"),
+    ([{**_SCREW, "preload_n": -1}], "no_penetration", "0 or more"),
+    ([{**_SCREW, "coupling": "glue"}], "no_penetration", "coupling"),
+    ([{**_SCREW, "poisson": 0.5}], "no_penetration", "poisson"),
+])
+def test_bolt_input_is_checked_before_com(bolts, contact, match, tmp_path):
+    with pytest.raises(SolidWorksError, match=match):
+        sim.run_static_study(None, **{**_request(tmp_path), "bolts": bolts, "contact": contact})
+    assert not list(tmp_path.iterdir())
+
+
+def test_bolt_defaults():
+    row, = sim._validate_bolts([_SCREW], "no_penetration")
+    assert row["young_gpa"] == 210 and row["poisson"] == 0.28 and row["coupling"] == "distributed"
+    assert row["head_diameter_mm"] is None and row["shank_diameter_mm"] is None
+    assert sim._validate_bolts(None, "bonded") == []
+
+
+def _bolt_session(head, thread, edges):
+    session = SimpleNamespace()
+    entries = {0: {"cylinder": head, "center_mm": head["point_mm"]},
+               1: {"cylinder": thread, "center_mm": thread["point_mm"]}}
+    session._face_entry = lambda i, face: entries[i]
+    return session, edges
+
+
+def test_bolt_head_sits_on_the_hole_end_away_from_the_thread(monkeypatch):
+    head = {"axis": [1, 0, 0], "point_mm": [5, 0, 0], "radius_mm": 3.2}
+    thread = {"axis": [-1, 0, 0], "point_mm": [-10, 0, 0], "radius_mm": 2.5}
+    edges = [("near", [0.5, 0, 0], 3.2), ("far", [9.5, 0, 0], 3.2), ("chamfer", [9.5, 0, 0], 3.6)]
+    session, _ = _bolt_session(head, thread, edges)
+    monkeypatch.setattr(sim, "_circle_edges", lambda s, face: edges)
+    info, edge = sim._bolt_geometry(session, ["h", "t"], 0, 1)
+    assert edge == "far" and info["head_edge_center_mm"] == [9.5, 0, 0]
+    for bad, match in (({**thread, "point_mm": [-10, 0.5, 0]}, "off axis"),
+                       ({**thread, "axis": [0, 1, 0]}, "not parallel"),
+                       ({**thread, "radius_mm": 3.2}, "wider")):
+        session, _ = _bolt_session(head, bad, edges)
+        with pytest.raises(SolidWorksError, match=match):
+            sim._bolt_geometry(session, ["h", "t"], 0, 1)
+
+
+def test_bolt_connector_settings_are_read_back(monkeypatch):
+    monkeypatch.setattr(sim, "_bolt_geometry", lambda s, f, h, t: ({}, "edge"))
+    added = []
+    connector = Dispatch(BoltConnectorBeginEdit=lambda: None, BoltConnectorEndEdit=lambda: 0,
+                         AllowDistributedCoupling=True, HeadDiameterValue=9.6, BoltShankDiameterValue=6.4)
+    manager = Dispatch(AddBoltConnector=lambda kind, head, thread, error: (
+        added.append((kind, [v.value for v in head.value], [v.value for v in thread.value]))
+        or setattr(error, "value", 0) or connector))
+    bolt = {**sim._validate_bolts([{**_SCREW, "preload_n": 5000, "head_diameter_mm": 10}], "no_penetration")[0],
+            "head_index": 0, "thread_index": 1}
+    row = sim._bolt(None, manager, ["hole", "tapped"], bolt)
+    assert added == [(sim.SCREW, ["edge"], ["tapped"])]
+    assert row["head_diameter_mm"] == 10 and row["shank_diameter_mm"] == 6.4 and row["preload_n"] == 5000
+    assert connector.members["YoungModulus"] == 210e9 and connector.members["ConnectionType"] == sim.DISTRIBUTED
+    # a setting SolidWorks did not keep stops the study before the solver
+    original_put = sim._put
+    monkeypatch.setattr(sim, "_put", lambda o, p, v: original_put(o, p, 1.0 if p == "PreLoadForceValue" else v))
+    with pytest.raises(SolidWorksError, match="PreLoadForceValue read back"):
+        sim._bolt(None, manager, ["hole", "tapped"], bolt)
+    # an edit SolidWorks refuses is reported with its code
+    monkeypatch.setattr(sim, "_put", original_put)
+    connector.members["BoltConnectorEndEdit"] = lambda: 25
+    with pytest.raises(SolidWorksError, match="BoltConnectorEndEdit.*25"):
+        sim._bolt(None, manager, ["hole", "tapped"], bolt)
+
+
 def test_multi_body_face_indices_do_not_follow_solidworks_body_order(case):
     """SolidWorks listed a part's two bodies in either order after SaveAs; '#k' must not change."""
     session, _, _ = case
@@ -606,3 +684,10 @@ def test_multi_body_face_indices_do_not_follow_solidworks_body_order(case):
     first = sim._all_faces(session)
     session.body_names = ("bar", "frame")
     assert sim._all_faces(session) == first == ["bar0", "bar1", "frame0", "frame1"]
+
+
+def test_bolt_friction_needs_bolts_and_a_sane_value(tmp_path):
+    for extra in ({"bolt_friction": 0.2}, {"bolt_friction": 0, "bolts": [_SCREW], "contact": "no_penetration"},
+                  {"bolt_friction": 1.5, "bolts": [_SCREW], "contact": "no_penetration"}):
+        with pytest.raises(SolidWorksError, match="bolt_friction"):
+            sim.run_static_study(None, **{**_request(tmp_path), **extra})

@@ -5,6 +5,14 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (Simulation: bolts)
+- `run_static_study(contact="no_penetration", bolts=[...], bolt_friction=mu)`:
+  screw connectors (head on the clearance hole's far edge, thread on the
+  coaxial tapped hole; diameters, axial preload, E, nu, distributed or rigid
+  coupling, all read back before the solver starts) and a local
+  no-penetration contact between the clamped planar faces, optionally with
+  friction. Each mesh reports every bolt's connector forces.
+
 ### Fixed (Simulation: face indices on multi-body parts)
 - `'#k'` and `list_faces` count bodies in name order. SolidWorks listed the
   two bodies of one part in opposite orders in two SaveAs copies, so a study

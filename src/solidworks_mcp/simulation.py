@@ -1,4 +1,4 @@
-"""Static studies of one part (one or several bonded solid bodies) in SOLIDWORKS Simulation, on the MCP COM thread.
+"""Static studies of one part (one or several solid bodies, bonded or bolted) in SOLIDWORKS Simulation, on the MCP COM thread.
 
 The Simulation 2021 makepy wrappers can read the wrong property by DISPID.
 Resolve *all* CosmosWorks names on the live interface. Only the native solver
@@ -26,6 +26,13 @@ STANDARD, HIGH_QUALITY, CURRENT_MESH = 0, 1, 1
 STRESS, DISPLACEMENT, VON, URES = 2, 1, 9, 3
 VON_MISES_HENCKY, TOP_FACE, USER_LIMIT = 0, 1, 2
 STEP = 1
+# swsBoltType_e, swsContactType_e, swsConnectorConnectionType_e, swsUnitSystem_e
+SCREW, BONDED, NO_PENETRATION, RIGID, SI = 2, 0, 2, 0, 0
+# CreateContactSet takes swsContactSetTypeStaticNonLinear_e also in a linear
+# static study (cosworks 29.4): 0 reads back 0, while 2 (swsContactType_e's
+# no penetration) reads back 3.
+SET_NO_PENETRATION = 0
+CONTACTS = {"bonded": BONDED, "no_penetration": NO_PENETRATION}
 
 
 def _invoke(obj, name, flags, *args):
@@ -155,6 +162,47 @@ def _validate(name, fixed_faces, loads, sizes, material, yield_limit_mpa, tol_ra
     return normalized
 
 
+_BOLT_KEYS = {"head_hole", "thread", "head_diameter_mm", "shank_diameter_mm", "preload_n",
+              "young_gpa", "poisson", "coupling"}
+
+
+def _validate_bolts(bolts, contact, friction=None):
+    """Screws through a clearance hole into a threaded hole of another body."""
+    if friction is not None and (bolts is None or not 0 < _number(friction, "bolt_friction") <= 1):
+        raise SolidWorksError("bolt_friction (0 < mu <= 1) applies to the contact between bolted bodies; give bolts.")
+    if contact not in CONTACTS:
+        raise SolidWorksError(f"contact is one of {sorted(CONTACTS)}, got {contact!r}.")
+    if bolts is None:
+        return []
+    if not isinstance(bolts, list) or not bolts:
+        raise SolidWorksError("bolts must be a nonempty list of screw definitions.")
+    if contact == "bonded":
+        raise SolidWorksError("Bolts need contact='no_penetration': bonded bodies carry the load "
+                              "through the bond and the bolts change nothing.")
+    rows = []
+    for bolt in bolts:
+        if not isinstance(bolt, dict) or set(bolt) - _BOLT_KEYS or not {"head_hole", "thread", "preload_n"} <= set(bolt):
+            raise SolidWorksError(f"Each bolt needs head_hole, thread and preload_n; optional "
+                                  f"head_diameter_mm, shank_diameter_mm, young_gpa, poisson, coupling. Got {bolt!r}.")
+        coupling = bolt.get("coupling", "distributed")
+        if coupling not in ("distributed", "rigid"):
+            raise SolidWorksError("Bolt coupling is 'distributed' or 'rigid'.")
+        poisson = _number(bolt.get("poisson", 0.28), "poisson", positive=True)
+        if poisson >= 0.5:
+            raise SolidWorksError("poisson must be below 0.5.")
+        preload = _number(bolt["preload_n"], "preload_n")
+        if preload < 0:
+            raise SolidWorksError("preload_n is an axial preload in N, 0 or more.")
+        rows.append({"head_hole": bolt["head_hole"], "thread": bolt["thread"],
+                     "head_diameter_mm": _number(bolt.get("head_diameter_mm"), "head_diameter_mm", positive=True)
+                     if "head_diameter_mm" in bolt else None,
+                     "shank_diameter_mm": _number(bolt.get("shank_diameter_mm"), "shank_diameter_mm", positive=True)
+                     if "shank_diameter_mm" in bolt else None,
+                     "preload_n": preload, "young_gpa": _number(bolt.get("young_gpa", 210), "young_gpa", positive=True),
+                     "poisson": poisson, "coupling": coupling})
+    return rows
+
+
 def _material_library(session, name, database):
     if database:
         path = Path(database).resolve()
@@ -212,13 +260,40 @@ def _face_indices(session, faces, selectors):
     return picked
 
 
+def _face_bodies(session):
+    """The body name of each face in _all_faces order."""
+    bodies = session._bodies_by_name() if len(session._part_bodies()) > 1 else session._part_bodies()
+    return [body.Name for body in bodies for _ in session._body_faces(body)]
+
+
+def _touching_planes(session, faces, owners, first, second):
+    """Planar faces of body `first` that lie on a planar face of body `second`
+    (opposite normals, same plane within 0.01 mm): (sources, targets)."""
+    planes = {}
+    for i, face in enumerate(faces):
+        if owners[i] in (first, second):
+            entry = session._face_entry(i, face)
+            if entry.get("type") == "planar":
+                n = entry["normal"]
+                planes[i] = (n, sum(a * b for a, b in zip(n, entry["center_mm"])))
+    sources, targets = [], []
+    for i, (n, d) in planes.items():
+        if owners[i] != first:
+            continue
+        for j, (m, e) in planes.items():
+            if owners[j] == second and sum(a * b for a, b in zip(n, m)) < -0.9999 and abs(d + e) < 0.01:
+                sources += [i] if i not in sources else []
+                targets += [j] if j not in targets else []
+    return sources, targets
+
+
 def _all_faces(session):
     """Faces of every solid body, in list_faces order (bodies sorted by name)."""
     bodies = session._bodies_by_name() if len(session._part_bodies()) > 1 else session._part_bodies()
     return [binding.wrap(f, session._mod.IFace2) for body in bodies for f in session._body_faces(body)]
 
 
-def _selections(session, fixed, loads):
+def _selections(session, fixed, loads, bolts=()):
     session._require_part()
     if not session._part_bodies():
         raise SolidWorksError("Static studies need a solid body.")
@@ -234,8 +309,71 @@ def _selections(session, fixed, loads):
                                   "Combine force and torque on the same face in one load.")
         used.update(ids)
         rows.append({**load, "face_indices": ids})
-    return faces, {"fixed_indices": fixture, "loads": rows,
-                   "faces": [session._face_entry(i, faces[i]) for i in sorted(used)]}
+    picked = []
+    for bolt in bolts:
+        head, thread = (_face_indices(session, faces, [bolt[k]])[0] for k in ("head_hole", "thread"))
+        picked.append({**bolt, "head_index": head, "thread_index": thread,
+                       **_bolt_geometry(session, faces, head, thread)[0]})
+        used.update((head, thread))
+    out = {"fixed_indices": fixture, "loads": rows,
+           "faces": [session._face_entry(i, faces[i]) for i in sorted(used)]}
+    if picked:
+        out["bolts"] = picked
+        owners = _face_bodies(session)
+        pairs = []
+        for bolt in picked:
+            pair = (owners[bolt["head_index"]], owners[bolt["thread_index"]])
+            if pair[0] == pair[1]:
+                raise SolidWorksError(f"Bolt holes #{bolt['head_index']} and #{bolt['thread_index']} are in one "
+                                      f"body ({pair[0]}); a bolt joins two bodies.")
+            if pair not in [p["bodies"] for p in pairs]:
+                sources, targets = _touching_planes(session, faces, owners, *pair)
+                if not sources:
+                    raise SolidWorksError(f"No planar faces of {pair[0]} lie on {pair[1]}: nothing to clamp.")
+                pairs.append({"bodies": pair, "source_indices": sources, "target_indices": targets})
+        # Simulation stops a bolted study without a local contact between the
+        # clamped bodies ("contact is not defined for the bolt connector").
+        out["bolt_contacts"] = [{**p, "bodies": list(p["bodies"])} for p in pairs]
+    return faces, out
+
+
+def _circle_edges(session, face):
+    """(edge, centre mm, radius mm) of the circular edges of a face."""
+    rows = []
+    for edge in face.GetEdges() or ():
+        edge = binding.wrap(edge, session._mod.IEdge)
+        curve = binding.wrap(edge.GetCurve(), session._mod.ICurve)
+        if curve.IsCircle():
+            p = curve.CircleParams
+            rows.append((edge, [1000 * x for x in p[:3]], 1000 * p[6]))
+    return rows
+
+
+def _bolt_geometry(session, faces, head, thread):
+    """Check that the clearance hole and the threaded hole are coaxial and
+    name the hole edge the head sits on: the end of the clearance hole
+    farthest from the thread."""
+    a, b = (session._face_entry(i, faces[i]).get("cylinder") for i in (head, thread))
+    if not a or not b:
+        raise SolidWorksError(f"Bolt faces #{head} and #{thread} must both be cylinders (list_faces).")
+    axis = a["axis"]
+    if abs(sum(x * y for x, y in zip(axis, b["axis"]))) < 0.999:
+        raise SolidWorksError(f"Bolt holes #{head} and #{thread} are not parallel.")
+    d = [q - p for p, q in zip(a["point_mm"], b["point_mm"])]
+    along = sum(x * y for x, y in zip(d, axis))
+    off = math.sqrt(max(0.0, sum(x * x for x in d) - along * along))
+    if off > 0.1:
+        raise SolidWorksError(f"Bolt holes #{head} and #{thread} are {off:.2f} mm off axis.")
+    if b["radius_mm"] >= a["radius_mm"]:
+        raise SolidWorksError(f"The head hole #{head} (r {a['radius_mm']} mm) must be wider than the "
+                              f"threaded hole #{thread} (r {b['radius_mm']} mm).")
+    centre = session._face_entry(thread, faces[thread])["center_mm"]
+    edges = [e for e in _circle_edges(session, faces[head]) if abs(e[2] - a["radius_mm"]) < 1e-3]
+    if len(edges) < 2:
+        raise SolidWorksError(f"Head hole #{head} needs two circular end edges; it has {len(edges)}.")
+    edges.sort(key=lambda e: -abs(sum((x - c) * u for x, c, u in zip(e[1], centre, axis))))
+    return ({"head_edge_center_mm": [round(x, 4) for x in edges[0][1]],
+             "hole_radius_mm": a["radius_mm"], "thread_radius_mm": b["radius_mm"]}, edges[0][0])
 
 
 def _read_components(remote, kind, requested):
@@ -294,6 +432,52 @@ def _remote(manager, entities, load):
         raise SolidWorksError(f"Remote point read back {actual} mm, requested {point}. Solver not started.")
     return {"point_mm": actual, "force_n": _read_components(remote, "ForceOrTranslation", load["force_n"]),
             "torque_nm": _read_components(remote, "MomentOrRotation", load["torque_nm"])}
+
+
+def _bolt(session, manager, faces, bolt):
+    """A screw connector: head on the clearance hole's outer edge, thread on the tapped hole."""
+    edge = _bolt_geometry(session, faces, bolt["head_index"], bolt["thread_index"])[1]
+    connector = _checked(manager, "AddBoltConnector", SCREW, _dispatch_array([edge]),
+                         _dispatch_array([faces[bolt["thread_index"]]]))
+    _call(connector, "BoltConnectorBeginEdit")
+    try:
+        wanted = {"BoltUnit": MM, "MaterialSource": 1, "MaterialUnit": SI,
+                  "YoungModulus": bolt["young_gpa"] * 1e9, "PoissonsRatio": bolt["poisson"],
+                  "PreLoadForceType": 0, "PreLoadForceValue": bolt["preload_n"]}
+        if bolt["head_diameter_mm"] is not None:
+            wanted["HeadDiameterValue"] = bolt["head_diameter_mm"]
+        if bolt["shank_diameter_mm"] is not None:
+            wanted["BoltShankDiameterValue"] = bolt["shank_diameter_mm"]
+        for prop, value in wanted.items():
+            _put(connector, prop, value)
+        if bolt["coupling"] == "distributed" and not _get(connector, "AllowDistributedCoupling"):
+            raise SolidWorksError("This bolt does not allow distributed coupling; use coupling='rigid'.")
+        # Write-only in cosworks 29.4: it cannot be read back.
+        _put(connector, "ConnectionType", DISTRIBUTED if bolt["coupling"] == "distributed" else RIGID)
+    except Exception:
+        try:
+            _call(connector, "BoltConnectorEndEdit")
+        except Exception:
+            pass  # Preserve the original edit error.
+        raise
+    _check(_call(connector, "BoltConnectorEndEdit"), "BoltConnectorEndEdit")
+    read = {prop: _get(connector, prop) for prop in wanted}
+    for prop, value in wanted.items():
+        if not math.isclose(float(read[prop]), float(value), rel_tol=1e-6, abs_tol=1e-9):
+            raise SolidWorksError(f"Bolt {prop} read back {read[prop]}, requested {value}. Solver not started.")
+    return {"head_index": bolt["head_index"], "thread_index": bolt["thread_index"],
+            "head_diameter_mm": read.get("HeadDiameterValue", _get(connector, "HeadDiameterValue")),
+            "shank_diameter_mm": read.get("BoltShankDiameterValue", _get(connector, "BoltShankDiameterValue")),
+            "preload_n": bolt["preload_n"], "coupling": bolt["coupling"]}
+
+
+def _connector_forces(results, name):
+    """Simulation's connector force readout for one bolt (SI), raw when its layout is unknown."""
+    try:
+        raw = _checked(results, "GetConnectorForces2", STEP, name, 0)
+    except SolidWorksError as exc:
+        return {"error": str(exc)}
+    return [float(v) for v in raw]
 
 
 def _apply_material(study, database, name, limit, body_materials=None):
@@ -468,7 +652,8 @@ def _plots(session, results, folder):
     return pictures
 
 
-def _solve(session, cw, name, folder, database, material, fixed, loads, size, ratio, limit, body_materials=None):
+def _solve(session, cw, name, folder, database, material, fixed, loads, size, ratio, limit, body_materials=None,
+           bolts=(), contact="bonded", friction=None):
     session._operation_stage = f"{name}: study and material"
     doc = _required(_get(cw, "ActiveDoc"), "ActiveDoc")
     manager = _required(_get(doc, "StudyManager"), "StudyManager")
@@ -489,15 +674,43 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
     applied_bodies = _apply_material(study, database, material, limit, body_materials)
     applied, properties = next(iter(applied_bodies.values()))
     session._operation_stage = f"{name}: fixtures and distributed loads"
-    faces, selection = _selections(session, fixed, loads)
+    faces, selection = _selections(session, fixed, loads, bolts)
     restraints = _required(_get(study, "LoadsAndRestraintsManager"), "LoadsAndRestraintsManager")
     # Raw IDispatch has no type coercion: pass typed arrays / a typed null object.
     _checked(restraints, "AddRestraint", FIXED, _dispatch_array([faces[i] for i in selection["fixed_indices"]]),
              VARIANT(pythoncom.VT_DISPATCH, None))
     for load in selection["loads"]:
         load["readback"] = _remote(restraints, _dispatch_array([faces[i] for i in load["face_indices"]]), load)
-    if _get(restraints, "Count") != 1 + len(loads):
-        raise SolidWorksError("Unexpected Simulation fixture/load count. Solver not started.")
+    bolt_rows = [_bolt(session, restraints, faces, bolt) for bolt in selection.get("bolts", ())]
+    if _get(restraints, "Count") != 1 + len(loads) + len(bolt_rows):
+        raise SolidWorksError("Unexpected Simulation fixture/load count (bolts included). Solver not started.")
+    for row, index in zip(bolt_rows, range(1 + len(loads), 1 + len(loads) + len(bolt_rows))):
+        row["name"] = _get(_checked(restraints, "GetLoadsAndRestraints", index), "Name")
+    for row in selection.get("bolt_contacts", ()):
+        manager = _required(_get(study, "ContactManager"), "ContactManager")
+        made = _checked(manager, "CreateContactSet", SET_NO_PENETRATION,
+                        _dispatch_array([faces[i] for i in row["source_indices"]]),
+                        _dispatch_array([faces[i] for i in row["target_indices"]]))
+        if friction is not None:
+            _call(made, "ContactSetBeginEdit")
+            _put(made, "IncludeFriction", True)
+            _put(made, "FrictionValue", float(friction))
+            _check(_call(made, "ContactSetEndEdit"), "ContactSetEndEdit")
+            if not _get(made, "IncludeFriction") or not math.isclose(_get(made, "FrictionValue"), friction):
+                raise SolidWorksError("Contact friction did not read back. Solver not started.")
+        row["friction"] = friction
+        got = [_get(made, p) for p in ("ContactSetType", "SourceEntityCount", "TargetEntityCount")]
+        if got != [SET_NO_PENETRATION, len(row["source_indices"]), len(row["target_indices"])]:
+            raise SolidWorksError(f"Contact set read back {got}. Solver not started.")
+        row["name"] = _get(made, "ContactName")
+    if contact != "bonded":
+        contacts = _required(_get(study, "ContactManager"), "ContactManager")
+        _call(contacts, "SetGlobalContact", CONTACTS[contact], 0)
+        kind, option = _out(), _out()
+        _call(contacts, "GetGlobalContact", kind, option)
+        if kind.value != CONTACTS[contact]:
+            raise SolidWorksError(f"Global contact read back {kind.value}, requested {contact}. "
+                                  "Solver not started.")
     session._operation_stage = f"{name}: CreateMesh"
     mesh = _mesh(study, size, ratio)
     session._operation_stage = f"{name}: RunAnalysis"
@@ -517,6 +730,12 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
         raise SolidWorksError(f"Fixture reaction {values['reaction_force_n']} N does not balance applied "
                               f"force {applied_f} N. Check the load faces and units.")
     values["applied_force_n"] = applied_f
+    if len(applied_bodies) > 1 or contact != "bonded":
+        values["contact"] = "global " + ("default (bonded)" if contact == "bonded" else "no penetration")
+    if bolt_rows:
+        for row in bolt_rows:
+            row["forces"] = _connector_forces(results, row["name"])
+        values["bolts"] = bolt_rows
     if len(applied_bodies) > 1:
         # Bodies touch through Simulation's default global contact (bonded).
         bodies = _body_stresses(session, results, applied_bodies, limit)
@@ -524,7 +743,7 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
         applied, properties = applied_bodies[governing["body"]]
         applied = "; ".join(f"{b['body']}: {b['material']}" for b in bodies)
         values.update(bodies=bodies, min_factor_of_safety=governing["factor_of_safety"],
-                      governing_body=governing["body"], contact="global default (bonded)",
+                      governing_body=governing["body"],
                       fos_method="per body: its yield / its peak nodal von Mises on its faces")
     return {"study": name, "result_folder": str(folder), "material": applied,
             "library_properties": properties, "selection": selection,
@@ -615,9 +834,11 @@ def _fresh_solidworks(session, original):
 
 
 def run_static_study(session, study_name, output_dir, material, fixed_faces, loads, mesh_sizes_mm,
-                     database="", yield_limit_mpa=None, tolerance_ratio=0.05, body_materials=None):
+                     database="", yield_limit_mpa=None, tolerance_ratio=0.05, body_materials=None,
+                     bolts=None, contact="bonded", bolt_friction=None):
     """Save each refinement in its own study on a new copy. Leave the source current."""
     loads = _validate(study_name, fixed_faces, loads, mesh_sizes_mm, material, yield_limit_mpa, tolerance_ratio)
+    bolts = _validate_bolts(bolts, contact, bolt_friction)
     if body_materials is not None and (not isinstance(body_materials, dict) or not body_materials or not all(
             isinstance(k, str) and k and isinstance(v, str) and v.strip() for k, v in body_materials.items())):
         raise SolidWorksError("body_materials maps body names (list_bodies) to library material names.")
@@ -653,11 +874,12 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
         raise SolidWorksError(f"body_materials names {sorted(unknown)}; the part's bodies are {sorted(bodies)}.")
     per_body = {k: _material_library(session, v, database) for k, v in (body_materials or {}).items()}
     database, material = _material_library(session, material, database)
-    original_selection = _selections(session, fixed_faces, loads)[1]
+    original_selection = _selections(session, fixed_faces, loads, bolts)[1]
     session._operation_stage = "Simulation add-in"
     cw, info = _connect(session._sw)
     report = {"ok": False, "source": str(original), "analysis_part": str(copy), "simulation": info,
               "database": database, "material": material, "body_materials": body_materials,
+              "contact": contact, "bolts": bolts or None, "bolt_friction": bolt_friction,
               "fixed_faces": fixed_faces, "loads": loads,
               "mesh_sizes_mm": mesh_sizes_mm, "summary_json": str(folder / "summary.json"),
               "summary_csv": str(folder / "summary.csv"), "studies": []}
@@ -677,14 +899,14 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
         session._require_part()
         if Path(session._model.GetPathName()).resolve() != copy:
             raise SolidWorksError("SolidWorks did not open the requested analysis copy.")
-        if _selections(session, fixed_faces, loads)[1] != original_selection:
+        if _selections(session, fixed_faces, loads, bolts)[1] != original_selection:
             raise SolidWorksError("Face selections changed on the copy. Verify face indices and geometry.")
         for index, size in enumerate(mesh_sizes_mm, 1):
             stage = f"{study_name}_M{index:02d}"
             directory = folder / stage
             directory.mkdir()
             run = _solve(session, cw, stage, directory, database, material, fixed_faces, loads,
-                         size, tolerance_ratio, yield_limit_mpa, per_body)
+                         size, tolerance_ratio, yield_limit_mpa, per_body, bolts, contact, bolt_friction)
             session._operation_stage = f"{stage}: save analysis copy"
             session.save_part(str(copy))
             report["studies"].append(run)

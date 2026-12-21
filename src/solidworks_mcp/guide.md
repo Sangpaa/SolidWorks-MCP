@@ -466,8 +466,9 @@ Times below are from a 2033-component, 212-mate assembly on SOLIDWORKS 2021.
 
 Use `get_simulation_status()` to load the installed add-in and check that
 CosmosWorks is available. A successful connection does not establish solver
-authorization. `run_static_study` works on the current saved, single-solid
-part. It saves a new analysis copy under `output_dir/study_name`, keeps each
+authorization. `run_static_study` works on the current saved part, with one
+or several solid bodies (`body_materials` per body; touching bodies are
+bonded unless they are bolted). It saves a new analysis copy under `output_dir/study_name`, keeps each
 mesh in a separate linear static study and returns to the source. Choose a
 new name for each run. Existing result directories are protected.
 
@@ -505,6 +506,29 @@ Example arguments for a saved 80 × 20 × 10 mm box extending from the origin:
   `held_call_result` or an error arrives. Use `list_dialogs` for a modal.
   If a mesh fails, previous saved studies remain available. Review the
   stage, error text and solver log before choosing a new name for a retry.
+
+### Multi-body parts and bolts
+
+- `list_faces` and `'#k'` count faces over all bodies sorted by body name.
+  SolidWorks' own body order flipped between two SaveAs copies of one part,
+  so indices taken from it selected other faces; the name order does not.
+- Bolted bodies: `contact="no_penetration"` and `bolts=[{"head_hole": "#268",
+  "thread": "#122", "preload_n": 9000, "head_diameter_mm": 9.5,
+  "shank_diameter_mm": 6}]` (a screw: clearance hole in one body, coaxial
+  tapped hole in the other; the head sits on the hole end away from the
+  thread). Planar faces of the two bodies that lie on each other get a local
+  no-penetration contact; without it the solver stops ("contact is not
+  defined for the bolt connector").
+- Without `bolt_friction` that contact is frictionless and the preload
+  carries no shear: on a 6-bolt titanium bar on an aluminium frame, 0 N and
+  9 kN preload gave the same 5.5 mm, mu = 0.2 gave 1.8 mm (bonded 1.7 mm).
+- Head imprints must not overlap: 10 mm heads on a 10 mm pitch stopped the
+  solver ("source surface is not defined for the bolt connector").
+- Each mesh reports the connector forces of every bolt as Simulation gives
+  them: 16 values, read as shear (x, y, z, magnitude), axial, bending moment
+  and torque in the same layout, SI.
+- Contact makes the solver switch from FFEPlus to the direct sparse solver:
+  a 400,000-DOF mesh took 6 s bonded, 156 s bolted, about 10 min with friction.
 
 ### Implementation notes
 
