@@ -5,6 +5,13 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (Simulation: solver and local mesh controls)
+- `run_static_study(solver=...)` sets SolverType ("auto", "ffeplus",
+  "direct_sparse", "intel") and reads it back; each mesh reports its solver.
+- `mesh_controls=[{faces, size_mm, ratio}]` applies a local element size on
+  faces before meshing, one size or one per mesh size, read back (size,
+  ratio, face count) before solving; each mesh reports its controls.
+
 ### Added (Simulation: bolts)
 - `run_static_study(contact="no_penetration", bolts=[...], bolt_friction=mu)`:
   screw connectors (head on the clearance hole's far edge, thread on the

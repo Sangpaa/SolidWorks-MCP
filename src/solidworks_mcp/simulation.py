@@ -32,6 +32,7 @@ SCREW, BONDED, NO_PENETRATION, RIGID, SI = 2, 0, 2, 0, 0
 # static study (cosworks 29.4): 0 reads back 0, while 2 (swsContactType_e's
 # no penetration) reads back 3.
 SET_NO_PENETRATION = 0
+SOLVERS = {"auto": 0, "direct_sparse": 1, "ffeplus": 2, "intel": 7}  # swsSolverType_e
 CONTACTS = {"bonded": BONDED, "no_penetration": NO_PENETRATION}
 
 
@@ -166,6 +167,31 @@ _BOLT_KEYS = {"head_hole", "thread", "head_diameter_mm", "shank_diameter_mm", "p
               "young_gpa", "poisson", "coupling"}
 
 
+def _validate_mesh_controls(controls, sizes):
+    """[{faces, size_mm (one value or one per mesh size), ratio}] -> size per mesh."""
+    if controls is None:
+        return []
+    if not isinstance(controls, list) or not controls:
+        raise SolidWorksError("mesh_controls must be a nonempty list of {faces, size_mm, ratio}.")
+    rows = []
+    for control in controls:
+        if (not isinstance(control, dict) or set(control) - {"faces", "size_mm", "ratio"}
+                or not isinstance(control.get("faces"), list) or not control["faces"] or "size_mm" not in control):
+            raise SolidWorksError(f"Each mesh control needs faces and size_mm; ratio is optional. Got {control!r}.")
+        size = control["size_mm"]
+        size = list(size) if isinstance(size, (list, tuple)) else [size] * len(sizes)
+        if len(size) != len(sizes):
+            raise SolidWorksError("A mesh control's size_mm list needs one size per mesh_sizes_mm entry.")
+        size = [_number(s, "mesh control size_mm", positive=True) for s in size]
+        if any(s > g for s, g in zip(size, sizes)):
+            raise SolidWorksError("A mesh control's size_mm must not exceed the global size of that mesh.")
+        ratio = _number(control.get("ratio", 1.5), "mesh control ratio", positive=True)
+        if not 1 <= ratio <= 10:
+            raise SolidWorksError("Mesh control ratio (growth away from the faces) is 1 to 10.")
+        rows.append({"faces": control["faces"], "size_mm": size, "ratio": ratio})
+    return rows
+
+
 def _validate_bolts(bolts, contact, friction=None):
     """Screws through a clearance hole into a threaded hole of another body."""
     if friction is not None and (bolts is None or not 0 < _number(friction, "bolt_friction") <= 1):
@@ -293,7 +319,7 @@ def _all_faces(session):
     return [binding.wrap(f, session._mod.IFace2) for body in bodies for f in session._body_faces(body)]
 
 
-def _selections(session, fixed, loads, bolts=()):
+def _selections(session, fixed, loads, bolts=(), controls=()):
     session._require_part()
     if not session._part_bodies():
         raise SolidWorksError("Static studies need a solid body.")
@@ -315,8 +341,12 @@ def _selections(session, fixed, loads, bolts=()):
         picked.append({**bolt, "head_index": head, "thread_index": thread,
                        **_bolt_geometry(session, faces, head, thread)[0]})
         used.update((head, thread))
+    refined = [{**c, "face_indices": _face_indices(session, faces, c["faces"])} for c in controls]
+    used.update(i for c in refined for i in c["face_indices"])
     out = {"fixed_indices": fixture, "loads": rows,
            "faces": [session._face_entry(i, faces[i]) for i in sorted(used)]}
+    if refined:
+        out["mesh_controls"] = refined
     if picked:
         out["bolts"] = picked
         owners = _face_bodies(session)
@@ -534,6 +564,36 @@ def _body_material(body, database, name, limit):
     return applied, values
 
 
+def _mesh_controls(study, faces, controls, step):
+    """Local element size on faces, applied before CreateMesh; read back."""
+    mesh = _required(_get(study, "Mesh"), "Mesh")
+    rows = []
+    for control in controls:
+        size = control["size_mm"][step]
+        made = _checked(mesh, "ApplyMeshControl", _dispatch_array([faces[i] for i in control["face_indices"]]))
+        _call(made, "MeshControlBeginEdit")
+        try:
+            _put(made, "Units", MM)
+            _put(made, "ElementSize", size)
+            _put(made, "Ratio", control["ratio"])
+        except Exception:
+            try:
+                _call(made, "MeshControlEndEdit")
+            except Exception:
+                pass  # Preserve the original edit error.
+            raise
+        _check(_call(made, "MeshControlEndEdit"), "MeshControlEndEdit")
+        got = {p: _get(made, p) for p in ("Units", "ElementSize", "Ratio", "EntityCount")}
+        if (got["Units"] != MM or not math.isclose(got["ElementSize"], size, rel_tol=1e-6)
+                or not math.isclose(got["Ratio"], control["ratio"], rel_tol=1e-6)
+                or got["EntityCount"] != len(control["face_indices"])):
+            raise SolidWorksError(f"Mesh control read back {got}, requested {size} mm, ratio {control['ratio']} "
+                                  f"on {len(control['face_indices'])} faces. Solver not started.")
+        rows.append({"name": _get(made, "Name"), "face_indices": control["face_indices"],
+                     "size_mm": size, "ratio": control["ratio"]})
+    return rows
+
+
 def _mesh(study, size, ratio):
     mesh = _required(_get(study, "Mesh"), "Mesh")
     _put(mesh, "MesherType", STANDARD)
@@ -653,7 +713,7 @@ def _plots(session, results, folder):
 
 
 def _solve(session, cw, name, folder, database, material, fixed, loads, size, ratio, limit, body_materials=None,
-           bolts=(), contact="bonded", friction=None):
+           bolts=(), contact="bonded", friction=None, solver="auto", controls=(), step=0):
     session._operation_stage = f"{name}: study and material"
     doc = _required(_get(cw, "ActiveDoc"), "ActiveDoc")
     manager = _required(_get(doc, "StudyManager"), "StudyManager")
@@ -671,10 +731,14 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
         _put(options, prop, False)
         if _get(options, prop):
             raise SolidWorksError(f"Simulation refused to disable {prop}.")
+    if solver != "auto":
+        _put(options, "SolverType", SOLVERS[solver])
+        if _get(options, "SolverType") != SOLVERS[solver]:
+            raise SolidWorksError(f"Simulation did not accept solver {solver}.")
     applied_bodies = _apply_material(study, database, material, limit, body_materials)
     applied, properties = next(iter(applied_bodies.values()))
     session._operation_stage = f"{name}: fixtures and distributed loads"
-    faces, selection = _selections(session, fixed, loads, bolts)
+    faces, selection = _selections(session, fixed, loads, bolts, controls)
     restraints = _required(_get(study, "LoadsAndRestraintsManager"), "LoadsAndRestraintsManager")
     # Raw IDispatch has no type coercion: pass typed arrays / a typed null object.
     _checked(restraints, "AddRestraint", FIXED, _dispatch_array([faces[i] for i in selection["fixed_indices"]]),
@@ -711,8 +775,11 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
         if kind.value != CONTACTS[contact]:
             raise SolidWorksError(f"Global contact read back {kind.value}, requested {contact}. "
                                   "Solver not started.")
+    local = _mesh_controls(study, faces, selection.get("mesh_controls", ()), step) if controls else []
     session._operation_stage = f"{name}: CreateMesh"
     mesh = _mesh(study, size, ratio)
+    if local:
+        mesh["controls"] = local
     session._operation_stage = f"{name}: RunAnalysis"
     _solver_pid[0] = getattr(session, "pid", None)  # also a failed run spoils later documents
     code = _call(study, "RunAnalysis")
@@ -745,7 +812,7 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
         values.update(bodies=bodies, min_factor_of_safety=governing["factor_of_safety"],
                       governing_body=governing["body"],
                       fos_method="per body: its yield / its peak nodal von Mises on its faces")
-    return {"study": name, "result_folder": str(folder), "material": applied,
+    return {"study": name, "result_folder": str(folder), "material": applied, "solver": solver,
             "library_properties": properties, "selection": selection,
             "mesh": mesh, **values, "plots": _plots(session, results, folder)}
 
@@ -835,10 +902,13 @@ def _fresh_solidworks(session, original):
 
 def run_static_study(session, study_name, output_dir, material, fixed_faces, loads, mesh_sizes_mm,
                      database="", yield_limit_mpa=None, tolerance_ratio=0.05, body_materials=None,
-                     bolts=None, contact="bonded", bolt_friction=None):
+                     bolts=None, contact="bonded", bolt_friction=None, solver="auto", mesh_controls=None):
     """Save each refinement in its own study on a new copy. Leave the source current."""
     loads = _validate(study_name, fixed_faces, loads, mesh_sizes_mm, material, yield_limit_mpa, tolerance_ratio)
     bolts = _validate_bolts(bolts, contact, bolt_friction)
+    if solver not in SOLVERS:
+        raise SolidWorksError(f"solver is one of {sorted(SOLVERS)}, got {solver!r}.")
+    controls = _validate_mesh_controls(mesh_controls, mesh_sizes_mm)
     if body_materials is not None and (not isinstance(body_materials, dict) or not body_materials or not all(
             isinstance(k, str) and k and isinstance(v, str) and v.strip() for k, v in body_materials.items())):
         raise SolidWorksError("body_materials maps body names (list_bodies) to library material names.")
@@ -874,12 +944,13 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
         raise SolidWorksError(f"body_materials names {sorted(unknown)}; the part's bodies are {sorted(bodies)}.")
     per_body = {k: _material_library(session, v, database) for k, v in (body_materials or {}).items()}
     database, material = _material_library(session, material, database)
-    original_selection = _selections(session, fixed_faces, loads, bolts)[1]
+    original_selection = _selections(session, fixed_faces, loads, bolts, controls)[1]
     session._operation_stage = "Simulation add-in"
     cw, info = _connect(session._sw)
     report = {"ok": False, "source": str(original), "analysis_part": str(copy), "simulation": info,
               "database": database, "material": material, "body_materials": body_materials,
               "contact": contact, "bolts": bolts or None, "bolt_friction": bolt_friction,
+              "solver": solver, "mesh_controls": controls or None,
               "fixed_faces": fixed_faces, "loads": loads,
               "mesh_sizes_mm": mesh_sizes_mm, "summary_json": str(folder / "summary.json"),
               "summary_csv": str(folder / "summary.csv"), "studies": []}
@@ -899,14 +970,15 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
         session._require_part()
         if Path(session._model.GetPathName()).resolve() != copy:
             raise SolidWorksError("SolidWorks did not open the requested analysis copy.")
-        if _selections(session, fixed_faces, loads, bolts)[1] != original_selection:
+        if _selections(session, fixed_faces, loads, bolts, controls)[1] != original_selection:
             raise SolidWorksError("Face selections changed on the copy. Verify face indices and geometry.")
         for index, size in enumerate(mesh_sizes_mm, 1):
             stage = f"{study_name}_M{index:02d}"
             directory = folder / stage
             directory.mkdir()
             run = _solve(session, cw, stage, directory, database, material, fixed_faces, loads,
-                         size, tolerance_ratio, yield_limit_mpa, per_body, bolts, contact, bolt_friction)
+                         size, tolerance_ratio, yield_limit_mpa, per_body, bolts, contact, bolt_friction,
+                         solver, controls, index - 1)
             session._operation_stage = f"{stage}: save analysis copy"
             session.save_part(str(copy))
             report["studies"].append(run)

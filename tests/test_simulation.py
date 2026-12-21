@@ -691,3 +691,57 @@ def test_bolt_friction_needs_bolts_and_a_sane_value(tmp_path):
                   {"bolt_friction": 1.5, "bolts": [_SCREW], "contact": "no_penetration"}):
         with pytest.raises(SolidWorksError, match="bolt_friction"):
             sim.run_static_study(None, **{**_request(tmp_path), **extra})
+
+
+
+# --- solver and local mesh controls ------------------------------------------
+
+@pytest.mark.parametrize("extra,match", [
+    ({"solver": "abaqus"}, "solver is one of"),
+    ({"mesh_controls": []}, "nonempty"),
+    ({"mesh_controls": [{"faces": ["#1"]}]}, "size_mm"),
+    ({"mesh_controls": [{"faces": ["#1"], "size_mm": [1, 1, 1]}]}, "one size per"),
+    ({"mesh_controls": [{"faces": ["#1"], "size_mm": 5}]}, "must not exceed"),
+    ({"mesh_controls": [{"faces": ["#1"], "size_mm": 1, "ratio": 0.5}]}, "ratio"),
+    ({"mesh_controls": [{"faces": ["#1"], "size_mm": 1, "layers": 2}]}, "faces and size_mm"),
+])
+def test_solver_and_mesh_control_input_is_checked_before_com(extra, match, tmp_path):
+    with pytest.raises(SolidWorksError, match=match):
+        sim.run_static_study(None, **{**_request(tmp_path), **extra})
+    assert not list(tmp_path.iterdir())
+
+
+def test_mesh_control_sizes_follow_the_mesh_sizes():
+    one, two = sim._validate_mesh_controls([{"faces": ["#1"], "size_mm": 1.5},
+                                            {"faces": ["#2"], "size_mm": [2, 1], "ratio": 2}], [4.0, 2.0])
+    assert one["size_mm"] == [1.5, 1.5] and one["ratio"] == 1.5
+    assert two["size_mm"] == [2.0, 1.0] and two["ratio"] == 2
+
+
+def test_mesh_controls_are_applied_and_read_back():
+    made = []
+
+    def apply(faces, error):
+        error.value = 0
+        control = Dispatch(MeshControlBeginEdit=lambda: None, MeshControlEndEdit=lambda: 0, Name=f"Control-{len(made)}",
+                           EntityCount=len(faces.value))
+        made.append(control)
+        return control
+
+    study = Dispatch(Mesh=Dispatch(ApplyMeshControl=apply))
+    controls = [{"face_indices": [0, 2], "size_mm": [2.0, 1.0], "ratio": 1.5}]
+    rows = sim._mesh_controls(study, ["a", "b", "c"], controls, 1)
+    assert rows == [{"name": "Control-0", "face_indices": [0, 2], "size_mm": 1.0, "ratio": 1.5}]
+    assert made[0].members["ElementSize"] == 1.0 and made[0].members["Units"] == sim.MM
+    made.clear()
+    study.members["Mesh"].members["ApplyMeshControl"] = lambda faces, error: (
+        apply(faces, error), made[-1].members.update(EntityCount=1))[0]
+    with pytest.raises(SolidWorksError, match="Mesh control read back"):
+        sim._mesh_controls(study, ["a", "b", "c"], controls, 0)
+
+
+def test_solver_choice_is_set_and_reported(case):
+    session, fake, request = case
+    result = sim.run_static_study(session, **{**request, "study_name": "Ffe", "solver": "ffeplus"})
+    assert all(run["solver"] == "ffeplus" for run in result["studies"])
+    assert fake.study.members["StaticStudyOptions"].members["SolverType"] == sim.SOLVERS["ffeplus"]

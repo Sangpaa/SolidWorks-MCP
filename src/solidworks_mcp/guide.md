@@ -527,8 +527,17 @@ Example arguments for a saved 80 × 20 × 10 mm box extending from the origin:
 - Each mesh reports the connector forces of every bolt as Simulation gives
   them: 16 values, read as shear (x, y, z, magnitude), axial, bending moment
   and torque in the same layout, SI.
-- Contact makes the solver switch from FFEPlus to the direct sparse solver:
-  a 400,000-DOF mesh took 6 s bonded, 156 s bolted, about 10 min with friction.
+- Solver time on a 400,000-DOF mesh: 6 s bonded (FFEPlus), 156 s bolted
+  frictionless (Simulation chose Intel direct sparse), 6.3 min with friction
+  (FFEPlus, 29 contact iterations of about 12 s each). `solver="ffeplus"` gave
+  the same 6.3 min there: the contact iterations, not the solver, take the
+  time. `solver` takes "auto", "ffeplus", "direct_sparse" or "intel".
+- `mesh_controls=[{"faces": ["#122", "#121"], "size_mm": [2, 1], "ratio": 1.5}]`
+  refines only near those faces (one size, or one per mesh_sizes_mm entry;
+  never coarser than the global size). Check a hot spot's convergence this
+  way instead of refining the whole part: on the bonded bar and frame,
+  global 4 / 3.5 mm with 2 / 1 mm at six tapped holes gave 89,411 and
+  134,147 elements instead of 253,336 at a global 2.5 mm.
 
 ### Implementation notes
 
