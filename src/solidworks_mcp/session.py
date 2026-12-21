@@ -5615,13 +5615,13 @@ class SolidWorksSession:
                          tolerance_ratio: float = 0.05, body_materials: dict | None = None,
                          bolts: list | None = None, contact: str = "bonded",
                          bolt_friction: float | None = None, solver: str = "auto",
-                         mesh_controls: list | None = None) -> dict:
+                         mesh_controls: list | None = None, check_reaction: str = "first") -> dict:
         from . import simulation
 
         return simulation.run_static_study(self, study_name, output_dir, material, fixed_faces, loads,
                                            mesh_sizes_mm, database, yield_limit_mpa, tolerance_ratio,
                                            body_materials, bolts, contact, bolt_friction, solver,
-                                           mesh_controls)
+                                           mesh_controls, check_reaction)
 
     @_reads_only
     def get_mass_properties(self) -> dict:

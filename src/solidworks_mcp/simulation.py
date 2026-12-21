@@ -9,6 +9,7 @@ import csv
 import json
 import math
 import re
+import time
 from pathlib import Path
 
 import pythoncom
@@ -632,11 +633,15 @@ def _extrema(values, name, length):
     return values
 
 
-def _results(results, limit, yield_pa):
+def _results(results, limit, yield_pa, timing=None, reaction=True):
     # DispPlane is typed IDispatch: a bare None is a type mismatch in raw Invoke.
+    timing = {} if timing is None else timing
+    began = time.perf_counter()
     plane = VARIANT(pythoncom.VT_DISPATCH, None)
     stress = _extrema(_checked(results, "GetMinMaxStress", VON, 0, STEP, plane, MPA), "von Mises", 4)
+    timing["stress_extrema_s"] = round(time.perf_counter() - began, 2)
     displacement = _extrema(_checked(results, "GetMinMaxDisplacement", URES, STEP, plane, MM), "URES", 4)
+    timing["displacement_extrema_s"] = round(time.perf_counter() - began - timing["stress_extrema_s"], 2)
     # GetMinMaxFactorOfSafety*/WithDetailSettings2 return 12 (swsFos_InvalidSelEntityArr)
     # on SW 2021 SP4 for every entity array tried. For a von Mises criterion the minimum
     # FOS is yield / max von Mises, so take it from Simulation's own stress result.
@@ -644,11 +649,18 @@ def _results(results, limit, yield_pa):
     if stress[3] <= 0:
         raise SolidWorksError(f"Invalid maximum von Mises stress: {stress[3]}.")
     fos = (yield_mpa / stress[3],)
-    # Total fixture reaction (SI): rows of [node, Fx, Fy, Fz, |F|, Mx, My, Mz, |M|].
-    raw = [float(x) for x in _checked(results, "GetReactionForcesAndMoments", STEP, plane, 0)]
-    if len(raw) % 9:
-        raise SolidWorksError(f"Unexpected reaction array length {len(raw)}.")
-    reaction = [sum(raw[i + k] for i in range(0, len(raw), 9)) for k in (1, 2, 3)]
+    if reaction:
+        # Total fixture reaction (SI): rows of [node, Fx, Fy, Fz, |F|, Mx, My, Mz, |M|].
+        # SolidWorks returns every node of the model here: 1.2 million values and
+        # about 30 s on a 133,000-node mesh (the selection variant took as long).
+        began = time.perf_counter()
+        raw = [float(x) for x in _checked(results, "GetReactionForcesAndMoments", STEP, plane, 0)]
+        if len(raw) % 9:
+            raise SolidWorksError(f"Unexpected reaction array length {len(raw)}.")
+        reaction = [sum(raw[i + k] for i in range(0, len(raw), 9)) for k in (1, 2, 3)]
+        timing["reaction_s"] = round(time.perf_counter() - began, 2)
+    else:
+        reaction = None
     return {"max_von_mises_mpa": stress[3], "stress_node": int(stress[2]),
             "max_displacement_mm": displacement[3], "displacement_node": int(displacement[2]),
             "min_factor_of_safety": fos[0], "fos_basis": "library_yield" if limit is None else "user_yield",
@@ -713,7 +725,14 @@ def _plots(session, results, folder):
 
 
 def _solve(session, cw, name, folder, database, material, fixed, loads, size, ratio, limit, body_materials=None,
-           bolts=(), contact="bonded", friction=None, solver="auto", controls=(), step=0):
+           bolts=(), contact="bonded", friction=None, solver="auto", controls=(), step=0, reaction=True):
+    timing, mark = {}, [time.perf_counter()]
+
+    def lap(key):
+        now = time.perf_counter()
+        timing[key] = round(now - mark[0], 2)
+        mark[0] = now
+
     session._operation_stage = f"{name}: study and material"
     doc = _required(_get(cw, "ActiveDoc"), "ActiveDoc")
     manager = _required(_get(doc, "StudyManager"), "StudyManager")
@@ -776,8 +795,10 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
             raise SolidWorksError(f"Global contact read back {kind.value}, requested {contact}. "
                                   "Solver not started.")
     local = _mesh_controls(study, faces, selection.get("mesh_controls", ()), step) if controls else []
+    lap("setup_s")
     session._operation_stage = f"{name}: CreateMesh"
     mesh = _mesh(study, size, ratio)
+    lap("mesh_s")
     if local:
         mesh["controls"] = local
     session._operation_stage = f"{name}: RunAnalysis"
@@ -786,14 +807,17 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
     if code == 22:
         raise SolidWorksError("Simulation RunAnalysis returned error code 22 (swsRunAnalysisErrorAuthorizationFailed).")
     _check(code, "RunAnalysis")
+    lap("solve_s")
     session._operation_stage = f"{name}: results and plots"
     results = _required(_get(study, "Results"), "Results")
-    values = _results(results, limit, properties["yield_pa"])
+    lap("results_object_s")
+    values = _results(results, limit, properties["yield_pa"], timing, reaction)
+    lap("results_s")
     # Equilibrium: fixture reaction must cancel the applied total force (1 % of |F| + 0.1 N;
     # a pure 2 N*m torque left 0.02 N of solver residual).
     applied_f = [sum(load["force_n"][k] for load in selection["loads"]) for k in range(3)]
     tol = 0.01 * math.sqrt(sum(f * f for f in applied_f)) + 0.1
-    if not all(abs(r + f) <= tol for r, f in zip(values["reaction_force_n"], applied_f)):
+    if reaction and not all(abs(r + f) <= tol for r, f in zip(values["reaction_force_n"], applied_f)):
         raise SolidWorksError(f"Fixture reaction {values['reaction_force_n']} N does not balance applied "
                               f"force {applied_f} N. Check the load faces and units.")
     values["applied_force_n"] = applied_f
@@ -806,15 +830,20 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
     if len(applied_bodies) > 1:
         # Bodies touch through Simulation's default global contact (bonded).
         bodies = _body_stresses(session, results, applied_bodies, limit)
+        lap("body_stresses_s")
         governing = min(bodies, key=lambda b: b["factor_of_safety"])
         applied, properties = applied_bodies[governing["body"]]
         applied = "; ".join(f"{b['body']}: {b['material']}" for b in bodies)
         values.update(bodies=bodies, min_factor_of_safety=governing["factor_of_safety"],
                       governing_body=governing["body"],
                       fos_method="per body: its yield / its peak nodal von Mises on its faces")
+    if "body_stresses_s" not in timing:
+        lap("bolts_s")
+    plots = _plots(session, results, folder)
+    lap("plots_s")
     return {"study": name, "result_folder": str(folder), "material": applied, "solver": solver,
             "library_properties": properties, "selection": selection,
-            "mesh": mesh, **values, "plots": _plots(session, results, folder)}
+            "mesh": mesh, **values, "plots": plots, "timing": timing}
 
 
 def _summary(folder, report):
@@ -870,9 +899,35 @@ def _restart_reasons(solver_pid, pid, memory_note, restart_frees, addin_loaded=F
     return reasons
 
 
-def _fresh_solidworks(session, original):
+# The analysis document this SolidWorks already solved in, per source file:
+# {"pid", "digest", "path"}. Measured 2026-12-21 (SW 2021 SP4): reopening the
+# document Simulation already ran in, without a restart, solved a new study
+# with its loads (same result, reaction balanced); a fresh copy would lose
+# them. Reusing it skips the restart and the add-in load (about 80 s a call).
+_workspace = [None]
+
+
+def _digest(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _workspace_path(original, digest):
+    import tempfile
+    return Path(tempfile.gettempdir()) / "solidworks_mcp_sim" / "_workspace" / f"{original.stem}_{digest[:12]}.SLDPRT"
+
+
+def _reusable(session, digest):
+    ws = _workspace[0]
+    pid = getattr(session, "pid", None)
+    return bool(ws and pid is not None and ws["pid"] == pid == _solver_pid[0] and ws["digest"] == digest
+                and Path(ws["path"]).is_file())
+
+
+def _fresh_solidworks(session, original, reuse=False):
     """Restart SolidWorks before a study when _restart_reasons asks for it,
-    with the source part reopened in front as the current part."""
+    with the source part reopened in front as the current part. A reused
+    analysis document needs no restart for the solver, only for memory."""
     reading = getattr(session, "memory_reading", None)
     note, frees = reading() if reading else (None, False)
     pid = getattr(session, "pid", None)
@@ -883,6 +938,8 @@ def _fresh_solidworks(session, original):
         except Exception:  # noqa: BLE001 - unknown counts as not loaded
             loaded = False
     reasons = _restart_reasons(_solver_pid[0], pid, note, frees, loaded)
+    if reuse:
+        reasons = [r for r in reasons if r != "simulation_used"]
     if not reasons:
         return None
     title = session._model.GetTitle()
@@ -902,8 +959,12 @@ def _fresh_solidworks(session, original):
 
 def run_static_study(session, study_name, output_dir, material, fixed_faces, loads, mesh_sizes_mm,
                      database="", yield_limit_mpa=None, tolerance_ratio=0.05, body_materials=None,
-                     bolts=None, contact="bonded", bolt_friction=None, solver="auto", mesh_controls=None):
-    """Save each refinement in its own study on a new copy. Leave the source current."""
+                     bolts=None, contact="bonded", bolt_friction=None, solver="auto", mesh_controls=None,
+                     check_reaction="first"):
+    """Save each refinement in its own study in the analysis document, and a
+    copy of it with the results. Leave the source current."""
+    if check_reaction not in ("first", "all", "none"):
+        raise SolidWorksError("check_reaction is 'first' (first mesh), 'all' or 'none'.")
     loads = _validate(study_name, fixed_faces, loads, mesh_sizes_mm, material, yield_limit_mpa, tolerance_ratio)
     bolts = _validate_bolts(bolts, contact, bolt_friction)
     if solver not in SOLVERS:
@@ -929,7 +990,13 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
     if original.suffix.lower() != ".sldprt" or not original.is_file():
         raise SolidWorksError("Save the current solid as a .SLDPRT before running a static study.")
     session._operation_stage = "restart SolidWorks before the study"
-    restarted = _fresh_solidworks(session, original)
+    began = time.perf_counter()
+    digest = _digest(original)
+    reuse = _reusable(session, digest)
+    restarted = _fresh_solidworks(session, original, reuse)
+    reuse = reuse and not restarted
+    workspace = _workspace_path(original, digest)
+    timing = {"restart_s": round(time.perf_counter() - began, 2)}
     source = session._model
     copy = folder / f"{original.stem}_{study_name}.SLDPRT"
     session._guard_document_limit(str(copy))
@@ -942,11 +1009,15 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
     unknown = set(body_materials or ()) - bodies
     if unknown:
         raise SolidWorksError(f"body_materials names {sorted(unknown)}; the part's bodies are {sorted(bodies)}.")
+    mark = time.perf_counter()
     per_body = {k: _material_library(session, v, database) for k, v in (body_materials or {}).items()}
     database, material = _material_library(session, material, database)
     original_selection = _selections(session, fixed_faces, loads, bolts, controls)[1]
+    timing["materials_and_faces_s"] = round(time.perf_counter() - mark, 2)
     session._operation_stage = "Simulation add-in"
+    mark = time.perf_counter()
     cw, info = _connect(session._sw)
+    timing["addin_s"] = round(time.perf_counter() - mark, 2)
     report = {"ok": False, "source": str(original), "analysis_part": str(copy), "simulation": info,
               "database": database, "material": material, "body_materials": body_materials,
               "contact": contact, "bolts": bolts or None, "bolt_friction": bolt_friction,
@@ -956,34 +1027,53 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
               "summary_csv": str(folder / "summary.csv"), "studies": []}
     if restarted:
         report["restarted_solidworks"] = restarted
+    report["workspace"] = {"path": str(workspace), "reused": reuse}
+    _workspace[0] = None  # set again only after this call succeeds
     folder.mkdir(parents=True, exist_ok=False)
     stage = "copy part"
     session._operation_stage = stage
     try:
-        # swSaveAsOptions_Silent | swSaveAsOptions_Copy: keep the original open.
-        source.ClearSelection2(True)
-        code = source.SaveAs3(str(copy), 0, 1 | 2)
-        _check(code, "SaveAs3(copy)")
-        if not copy.is_file() or not copy.stat().st_size or Path(source.GetPathName()) != original:
-            raise SolidWorksError(f"Could not verify analysis copy {copy}.")
-        session.open_part(str(copy))
+        if not reuse:
+            # swSaveAsOptions_Silent | swSaveAsOptions_Copy: keep the original open.
+            workspace.parent.mkdir(parents=True, exist_ok=True)
+            if workspace.exists():
+                workspace.unlink()
+            source.ClearSelection2(True)
+            code = source.SaveAs3(str(workspace), 0, 1 | 2)
+            _check(code, "SaveAs3(analysis document)")
+            if (not workspace.is_file() or not workspace.stat().st_size
+                    or Path(source.GetPathName()) != original):
+                raise SolidWorksError(f"Could not verify analysis document {workspace}.")
+        mark = time.perf_counter()
+        session.open_part(str(workspace))
         session._require_part()
-        if Path(session._model.GetPathName()).resolve() != copy:
-            raise SolidWorksError("SolidWorks did not open the requested analysis copy.")
+        timing["open_copy_s"] = round(time.perf_counter() - mark, 2)
+        if Path(session._model.GetPathName()).resolve() != workspace.resolve():
+            raise SolidWorksError("SolidWorks did not open the analysis document.")
+        if reuse:
+            _clear_studies(cw)
         if _selections(session, fixed_faces, loads, bolts, controls)[1] != original_selection:
             raise SolidWorksError("Face selections changed on the copy. Verify face indices and geometry.")
+        timing["copy_and_open_s"] = round(time.perf_counter() - began - timing["restart_s"], 2)
         for index, size in enumerate(mesh_sizes_mm, 1):
             stage = f"{study_name}_M{index:02d}"
             directory = folder / stage
             directory.mkdir()
             run = _solve(session, cw, stage, directory, database, material, fixed_faces, loads,
                          size, tolerance_ratio, yield_limit_mpa, per_body, bolts, contact, bolt_friction,
-                         solver, controls, index - 1)
-            session._operation_stage = f"{stage}: save analysis copy"
-            session.save_part(str(copy))
+                         solver, controls, index - 1, check_reaction == "all" or
+                         (check_reaction == "first" and index == 1))
+            session._operation_stage = f"{stage}: save analysis document"
+            saving = time.perf_counter()
+            session.save_part(str(workspace))
+            run["timing"]["save_s"] = round(time.perf_counter() - saving, 2)
             report["studies"].append(run)
             _summary(folder, report)
+        session._operation_stage = "copy the analysis document to the study folder"
+        session._model.ClearSelection2(True)
+        _check(session._model.SaveAs3(str(copy), 0, 1 | 2), "SaveAs3(analysis copy)")
         report["ok"] = True
+        _workspace[0] = {"pid": getattr(session, "pid", None), "digest": digest, "path": str(workspace)}
     except Exception as exc:
         report["error"] = f"Simulation {stage} failed: {exc}"
         report["failed_operation"] = session._operation_stage
@@ -991,9 +1081,9 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
         # Never close a different open document on a failed OpenDoc6.
         cleanup = []
         try:
-            session._close_window_of(str(copy))
+            session._close_window_of(str(workspace))
         except Exception as exc:
-            cleanup.append(f"close analysis copy: {exc}")
+            cleanup.append(f"close analysis document: {exc}")
         session._model = source
         try:
             session._require_model()
@@ -1004,11 +1094,24 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
             # or authorization error that caused the interrupted analysis.
             report["ok"] = False
             report["error"] = " ".join([report.get("error", ""), *cleanup]).strip()
+    timing["total_s"] = round(time.perf_counter() - began, 2)
+    report["timing"] = timing
     _summary(folder, report)
     report = _deliver(folder, final, report)
     if not report["ok"]:
         raise SolidWorksError(f"{report['error']} Diagnostics: {report['summary_json']}")
     return report
+
+
+def _clear_studies(cw):
+    """Delete the studies an earlier call left in a reused analysis document;
+    their results were already copied to that call's study folder."""
+    manager = _required(_get(_required(_get(cw, "ActiveDoc"), "ActiveDoc"), "StudyManager"), "StudyManager")
+    names = [_get(_call(manager, "GetStudy", i), "Name") for i in range(_get(manager, "StudyCount"))]
+    for name in names:
+        _call(manager, "DeleteStudy", name)
+    if _get(manager, "StudyCount"):
+        raise SolidWorksError(f"Could not clear the earlier studies {names} from the analysis document.")
 
 
 def _work_folder(study_name):

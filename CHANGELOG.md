@@ -5,6 +5,15 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Changed (Simulation: speed)
+- The analysis document is reused across calls while the same SolidWorks runs
+  and the source file is unchanged (sha256): no restart and no add-in load,
+  146 s -> 61 s for a 133,000-node study. Earlier studies in it are deleted
+  after their results were delivered; `workspace` in the report says
+  whether it was reused.
+- `check_reaction` ("first" default, "all", "none"): the fixture-reaction
+  check took 25-30 s per mesh. Reports carry `timing` per call and per mesh.
+
 ### Added (Simulation: solver and local mesh controls)
 - `run_static_study(solver=...)` sets SolverType ("auto", "ffeplus",
   "direct_sparse", "intel") and reads it back; each mesh reports its solver.

@@ -539,6 +539,22 @@ Example arguments for a saved 80 × 20 × 10 mm box extending from the origin:
   global 4 / 3.5 mm with 2 / 1 mm at six tapped holes gave 89,411 and
   134,147 elements instead of 253,336 at a global 2.5 mm.
 
+### Speed
+
+Measured 2026-12-21 on a 133,000-node bonded study (4 mm mesh), each call's
+`timing` and each mesh's `timing` report the stages:
+- A call that must restart SolidWorks spends ~26 s restarting and ~55 s
+  loading the Simulation add-in. The analysis document is now kept in
+  %TEMP%\solidworks_mcp_sim\_workspace and reused while the same SolidWorks
+  runs and the source file is unchanged: no restart, no add-in load (146 s
+  -> 61 s for the same study, same results). A copy with the results is
+  still saved in each study folder (`analysis_part`).
+- The reaction check costs ~25-30 s (SolidWorks returns every node's
+  reaction). `check_reaction="first"` (default) checks the first mesh only;
+  "none" skips it, "all" checks every mesh.
+- Solving took 12-15 s; meshing 4-5 s; plots ~6 s. With contact, the contact
+  iterations dominate: use a coarser global mesh with `mesh_controls`.
+
 ### Implementation notes
 
 The following observations were made on Simulation 2021 (an education

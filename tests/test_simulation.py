@@ -268,7 +268,7 @@ class TestSession:
         return 0
 
     def open_part(self, path):
-        self._model = SimpleNamespace(GetPathName=lambda: path)
+        self._model = SimpleNamespace(GetPathName=lambda: path, ClearSelection2=lambda x: None, SaveAs3=self.copy)
 
     def _require_part(self):
         return self._model
@@ -322,6 +322,8 @@ def case(tmp_path, monkeypatch):
     session.original.ClearSelection2 = lambda x: None
     monkeypatch.setattr(sim.binding, "wrap", lambda obj, cls: obj)
     monkeypatch.setattr(sim, "_work_folder", lambda name: tmp_path / "work" / name)
+    monkeypatch.setattr(sim, "_workspace_path", lambda original, digest: tmp_path / "ws" / f"{digest[:12]}.SLDPRT")
+    monkeypatch.setattr(sim, "_workspace", [None])
     library = tmp_path / "alloy.sldmat"
     library.touch()
     return session, fake, {**_request(tmp_path), "database": str(library)}
@@ -365,7 +367,8 @@ def test_full_two_mesh_workflow_and_component_units(case):
     assert [r["mesh"]["size_mm"] for r in result["studies"]] == [4.0, 2.0]
     assert [r["mesh"]["tolerance_mm"] for r in result["studies"]] == pytest.approx([0.2, 0.1])
     work = tmp_path_of(session) / "work" / "Beam"
-    assert len(session.saved) == 2 and session.closed == [str(work / Path(result["analysis_part"]).name)]
+    assert len(session.saved) == 2 and session.closed == [result["workspace"]["path"]]
+    assert result["workspace"]["reused"] is False and sim._workspace[0]["path"] == result["workspace"]["path"]
     assert result["solved_in"] == str(work) and not work.exists()
     assert Path(result["analysis_part"]).is_file() and Path(result["summary_json"]).parent.name == "Beam"
     assert session._model is session.original and session.path.read_bytes() == b"original"
@@ -405,13 +408,15 @@ def test_full_two_mesh_workflow_and_component_units(case):
         (2, 9, 3, False), (1, 3, 0, False)] * 2
     for row in result["studies"]:
         assert len(row["plots"]) == 2 and all(Path(p).is_file() for p in row["plots"].values())
-        assert row["applied_force_n"] == [0, 0, -100] and row["reaction_force_n"] == [0, 0, 100]
+        assert row["applied_force_n"] == [0, 0, -100]
         readback = row["selection"]["loads"][0]["readback"]
         assert readback["point_mm"] == [80, 10, 5]
         for key in ("force_n", "torque_nm"):
             assert readback[key]["requested"] == request["loads"][0][key]
             assert readback[key]["readback"] is None
             assert "DISP_E_TYPEMISMATCH" in readback[key]["readback_error"]
+    # by default only the first mesh pays for the reaction check
+    assert [row["reaction_force_n"] for row in result["studies"]] == [[0, 0, 100], None]
 
 
 def test_typed_component_readback_when_supported(case):
@@ -435,6 +440,7 @@ def test_reaction_tolerance_with_unavailable_getters(case, force, reaction, acce
     session, fake, request = case
     request["loads"][0]["force_n"] = force
     fake.results.members["GetReactionForcesAndMoments"] = _return([2, *reaction, 0, 0, 0, 0, 0])
+    request["check_reaction"] = "all"
     if accepted:
         result = sim.run_static_study(session, **request)
         assert all(row["reaction_force_n"] == reaction for row in result["studies"])
@@ -519,7 +525,7 @@ def test_solver_authorization_error_survives_cleanup_failure(case):
 
     session._close_window_of = lost_com
     session._require_model = lost_com
-    with pytest.raises(SolidWorksError, match="AuthorizationFailed.*close analysis copy.*reactivate source"):
+    with pytest.raises(SolidWorksError, match="AuthorizationFailed.*close analysis document.*reactivate source"):
         sim.run_static_study(session, **request)
     path = Path(request["output_dir"]) / request["study_name"] / "summary.json"
     report = json.loads(path.read_text(encoding="utf-8"))
@@ -535,7 +541,7 @@ def test_failed_cleanup_does_not_report_success(case):
         raise RuntimeError("still open")
 
     session._close_window_of = failed_close
-    with pytest.raises(SolidWorksError, match="close analysis copy: still open"):
+    with pytest.raises(SolidWorksError, match="close analysis document: still open"):
         sim.run_static_study(session, **request)
     path = Path(request["output_dir"]) / request["study_name"] / "summary.json"
     report = json.loads(path.read_text(encoding="utf-8"))
@@ -745,3 +751,36 @@ def test_solver_choice_is_set_and_reported(case):
     result = sim.run_static_study(session, **{**request, "study_name": "Ffe", "solver": "ffeplus"})
     assert all(run["solver"] == "ffeplus" for run in result["studies"])
     assert fake.study.members["StaticStudyOptions"].members["SolverType"] == sim.SOLVERS["ffeplus"]
+
+
+
+# --- speed: reaction check, reused analysis document ---------------------------
+
+def test_reaction_check_choice(case, tmp_path):
+    session, fake, request = case
+    with pytest.raises(SolidWorksError, match="check_reaction"):
+        sim.run_static_study(session, **{**request, "study_name": "Bad", "check_reaction": "some"})
+    result = sim.run_static_study(session, **{**request, "study_name": "None", "check_reaction": "none"})
+    assert [row["reaction_force_n"] for row in result["studies"]] == [None, None]
+    assert not any(name == "GetReactionForcesAndMoments" for name, _ in fake.results.calls)
+
+
+def test_second_call_on_an_unchanged_part_reuses_the_analysis_document(case, monkeypatch):
+    session, fake, request = case
+    session.pid = 7
+    monkeypatch.setattr(sim, "_solver_pid", [None])
+    asked = []
+    monkeypatch.setattr(sim, "_fresh_solidworks", lambda s, original, reuse=False: asked.append(reuse))
+    manager = fake.cw.members["ActiveDoc"].members["StudyManager"]
+    deleted = []
+    manager.members.update(GetStudy=lambda i: Dispatch(Name=f"old{i}"),
+                           DeleteStudy=lambda name: deleted.append(name) or manager.members.update(StudyCount=0))
+    first = sim.run_static_study(session, **{**request, "study_name": "A"})
+    assert first["workspace"]["reused"] is False and Path(first["analysis_part"]).is_file()
+    second = sim.run_static_study(session, **{**request, "study_name": "B"})
+    assert asked == [False, True] and second["workspace"] == {"path": first["workspace"]["path"], "reused": True}
+    assert deleted and Path(second["analysis_part"]).is_file()
+    # a changed source file gets a fresh analysis document
+    session.path.write_bytes(b"changed")
+    third = sim.run_static_study(session, **{**request, "study_name": "C"})
+    assert asked[-1] is False and third["workspace"]["path"] != first["workspace"]["path"]
