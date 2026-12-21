@@ -23,12 +23,37 @@ figures, not from a logged event; which SolidWorks operation committed the
 memory is not known. A restart is the only measured way to get it back.
 """
 
+import os
+
 GB = 2 ** 30
 # warn below this much free commit, or below this share of the limit
 FREE_FLOOR = 6 * GB
 FREE_SHARE = 0.12
 # advise restarting SolidWorks only when it holds at least this share of the commit in use
 SW_SHARE = 0.4
+
+
+# restart SolidWorks on its own between tool calls when it holds the memory
+AUTO_RESTART_ENV = "SOLIDWORKS_MCP_AUTO_RESTART"
+# at most one automatic restart in this many seconds, so a machine short of
+# memory for another reason is not restarted over and over
+AUTO_RESTART_COOLDOWN_S = 600
+
+
+def auto_restart_enabled(environ=None) -> bool:
+    """Whether the server may restart SolidWorks by itself (default yes;
+    SOLIDWORKS_MCP_AUTO_RESTART=0, off, false or no turns it off)."""
+    raw = str((os.environ if environ is None else environ).get(AUTO_RESTART_ENV, "")).strip().lower()
+    return raw not in {"0", "off", "false", "no"}
+
+
+def restart_helps(sw_memory, commit) -> bool:
+    """True when the commit left is low and SolidWorks holds enough of the
+    commit in use that restarting it gives the memory back."""
+    if warning(sw_memory, commit) is None:
+        return False
+    held = (sw_memory or {}).get("private")
+    return bool(held) and held >= SW_SHARE * (commit["limit"] - commit["free"])
 
 
 def figures(sw_memory, commit) -> dict:

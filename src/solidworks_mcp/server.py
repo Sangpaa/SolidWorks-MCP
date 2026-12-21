@@ -9,10 +9,12 @@ rather than getting an opaque stack trace.
 import argparse
 import asyncio
 import sys
+import time
 from importlib import resources
 
 from mcp.server.fastmcp import FastMCP
 
+from . import memory
 from .errors import SolidWorksError
 from .selftest import main as run_selftest
 
@@ -47,7 +49,7 @@ Pitfalls
 - Walls shared by successive polygon cuts must use identical points: sections a few micrometres apart leave sliver faces and the next cut fails.
 - Round polygon corners with corner_radii_mm (real sketch fillets; equal radii share one dimension). Other curves: revolves, splines, slots and holes.
 - add_mirror needs its plane where the copies land in material: add_box spans x 0..w, so mirror about offset_mm = w / 2, not x = 0.
-- SolidWorks' committed memory grows in long sessions: when a result carries memory_warning, save and call restart_solidworks (never quit SolidWorks another way during a run).
+- SolidWorks' committed memory grows in long sessions. When the commit runs low and nothing is unsaved, the server restarts SolidWorks by itself after a tool call (the result carries auto_restart; the current document is then the reopened active one). Otherwise a result carries memory_warning: save and call restart_solidworks (never quit SolidWorks another way during a run). Keep unsaved work short and save often so the automatic restart is not blocked.
 - A modal dialog in SolidWorks, or a message box of one of its helper processes (the Simulation solver STAR.exe), holds every API call: the call fails within seconds naming the dialog and its buttons. Answer it with answer_dialog (list_dialogs shows what is open); the held call then finishes.
 - Work no tool covers (a large assembly's mates and errors, components inside sub-assemblies, custom checks): use run_python on this server's connection rather than a separate script. Its COM calls run ~25x faster and its variables persist between calls.
 
@@ -104,17 +106,46 @@ async def _call(fn, *args, **kwargs) -> dict:
             return fn(*args, **kwargs)
         result = await _worker.call(lambda: _session.run_guarded(fn, *args, **kwargs))
     except Exception as exc:  # noqa: BLE001 - never leak a stack trace to the agent
-        return _with_memory_warning(_failure(exc))
-    return _with_memory_warning(result)
+        return await _after_call(_failure(exc), fn)
+    return await _after_call(result, fn)
 
 
-def _with_memory_warning(result):
-    """Add memory_warning to a result when the system's commit is nearly used
-    up: SolidWorks then stops with 'Windows resources are very low'."""
+# tools after which SolidWorks is never restarted by itself: the restart
+# itself, the status read, and the dialog tools (a dialog blocks quitting)
+_NO_AUTO_RESTART = {"restart_solidworks", "get_status", "list_dialogs", "answer_dialog"}
+_last_auto_restart = [-float("inf")]
+
+
+async def _after_call(result, fn):
+    """When the system's commit is nearly used up (SolidWorks then stops with
+    'Windows resources are very low'), restart SolidWorks by itself if it
+    holds that memory and nothing is unsaved, else add memory_warning.
+
+    SolidWorks keeps its heap at its high-water mark and leaks a little on
+    every document opened or created (memory.py); only a restart gives the
+    commit back, so doing it here keeps a long run from reaching the limit.
+    """
     if _worker is None or not isinstance(result, dict):
         return result
-    note = _session.memory_warning()
-    return {**result, "memory_warning": note} if note else result
+    note, helps = _session.memory_reading()
+    if not note:
+        return result
+    name = getattr(fn, "__name__", "")
+    now = time.monotonic()
+    if (helps and memory.auto_restart_enabled() and name not in _NO_AUTO_RESTART
+            and now - _last_auto_restart[0] >= memory.AUTO_RESTART_COOLDOWN_S):
+        _last_auto_restart[0] = now
+        try:
+            done = await _worker.call(lambda: _session.restart_solidworks(False))
+        except Exception as exc:  # noqa: BLE001 - unsaved documents refuse it: warn instead
+            return {**result, "memory_warning": note,
+                    "auto_restart": {"restarted": False, "reason": _failure(exc).get("error", str(exc))}}
+        return {**result, "auto_restart": {"restarted": True, "reopened": done.get("reopened"),
+                                           "failed": done.get("failed"), "memory_before": done.get("memory_before"),
+                                           "memory_after": done.get("memory_after"),
+                                           "note": "SolidWorks was restarted to give back its memory; the "
+                                                   "current document is the reopened active one."}}
+    return {**result, "memory_warning": note}
 
 
 async def _call_without_solidworks(fn, *args) -> dict:

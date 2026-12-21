@@ -492,6 +492,15 @@ class SolidWorksSession:
                        "growth_by_tool": memory.growth_table(self._memory_growth)},
         }
 
+    def memory_reading(self) -> tuple:
+        """(warning or None, whether a restart would give the memory back);
+        (None, False) when the figures cannot be read."""
+        try:
+            sw_memory, commit = procinfo.process_memory(self.pid), procinfo.system_commit()
+            return memory.warning(sw_memory, commit), memory.restart_helps(sw_memory, commit)
+        except Exception:  # noqa: BLE001 - a diagnostic must not break the call it rides on
+            return None, False
+
     def memory_warning(self) -> "str | None":
         """memory.warning for this SolidWorks, None when memory is fine or unreadable."""
         try:

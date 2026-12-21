@@ -5,6 +5,24 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (automatic restart)
+- `scripts/set_pagefile.ps1` (run as administrator, then reboot) sets a fixed
+  32-64 GB page file: the memory SolidWorks keeps committed is mostly not in
+  RAM, so page file backs it at the cost of disk space only and the commit
+  limit stops being the ceiling.
+- After a tool call, when less than 6 GB or 12 % of the commit limit is left
+  and SolidWorks holds at least 40 % of the commit in use, the server restarts
+  SolidWorks by itself if no document is unsaved; the result carries
+  `auto_restart` (reopened documents, memory before and after). With unsaved
+  documents it adds `memory_warning` and the refusal reason instead. At most
+  once in 10 minutes; not after restart_solidworks, get_status or the dialog
+  tools; `SOLIDWORKS_MCP_AUTO_RESTART=0` turns it off.
+- Measured why the commit grows (2026-12-18, SOLIDWORKS 2021): memory freed
+  inside SolidWorks goes back to its own heap, not to Windows, so the commit
+  stays at its high-water mark; on top of that each open/close of a
+  171-document assembly left about 0.09 GB, a small part 0.02 GB, a new part
+  0.04 GB. Python COM references held by run_python made no difference.
+
 ### Fixed (memory)
 - Found what grows SolidWorks' memory: in a fresh SolidWorks (3.1 GB),
   rendering 89 frames of the 200-document WalkON v4 assembly (components

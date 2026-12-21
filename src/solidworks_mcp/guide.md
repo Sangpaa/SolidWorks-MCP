@@ -441,9 +441,15 @@ Times below are from a 2033-component, 212-mate assembly on SOLIDWORKS 2021.
   are very low" (measured at such a warning: 34 GB committed by SolidWorks,
   2.6 GB of 49.8 GB left, GDI and USER objects near 2,000 of 10,000; closing
   documents freed 0.1-0.2 GB). `get_status` shows `memory`, and every result carries
-  `memory_warning` before that point. Then save your work and call
+  `memory_warning` before that point. When nothing is unsaved and SolidWorks
+  holds the memory, the server restarts SolidWorks by itself after that tool
+  call (the result carries `auto_restart`; at most once in 10 minutes;
+  SOLIDWORKS_MCP_AUTO_RESTART=0 turns it off). Otherwise save your work and call
   `restart_solidworks`: it quits, starts SolidWorks again and reopens the
-  documents that were open in windows. Never quit SolidWorks any other way
+  documents that were open in windows. Measured 2026-12-18 on a 171-document
+  assembly: opening it grew the commit 0.78 GB, closing gave back 0.35-0.43 GB,
+  and each open/close cycle left about 0.09 GB (a small part 0.02 GB, a new
+  part 0.04 GB); memory freed inside SolidWorks is reused, not returned. Never quit SolidWorks any other way
   during a run: the COM connection breaks and every later call fails.
 - Close documents you no longer need; saving over a file that is still open in
   SolidWorks fails. With no current document, `close_part` closes SolidWorks'

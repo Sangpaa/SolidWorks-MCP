@@ -53,3 +53,20 @@ def test_windows_are_reopened_with_the_active_one_last():
 def test_restart_is_not_advised_when_another_program_holds_the_memory():
     note = memory.warning({"private": 2 * GB, "working_set": 1 * GB}, {"free": 2 * GB, "limit": 50 * GB})
     assert note is not None and "restart_solidworks" not in note and "close other programs" in note
+
+
+def test_auto_restart_is_on_unless_turned_off():
+    assert memory.auto_restart_enabled({}) is True
+    for off in ("0", "off", "FALSE", " no "):
+        assert memory.auto_restart_enabled({memory.AUTO_RESTART_ENV: off}) is False
+    assert memory.auto_restart_enabled({memory.AUTO_RESTART_ENV: "1"}) is True
+
+
+def test_restart_helps_only_when_low_and_solidworks_holds_the_memory():
+    # the 2026-12-18 case: 22 GB held, 2.1 GB of a 40.9 GB limit left
+    assert memory.restart_helps({"private": 22 * GB}, {"free": 2.1 * GB, "limit": 40.9 * GB}) is True
+    # plenty left: no restart
+    assert memory.restart_helps({"private": 22 * GB}, {"free": 17 * GB, "limit": 40.9 * GB}) is False
+    # low, but another program holds it
+    assert memory.restart_helps({"private": 2 * GB}, {"free": 2 * GB, "limit": 50 * GB}) is False
+    assert memory.restart_helps(None, None) is False
