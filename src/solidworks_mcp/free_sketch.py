@@ -249,12 +249,17 @@ class _Rank:
         v = [x / norm for x in row]
         for _ in range(2):  # twice, for stability
             for b in self.basis:
-                d = sum(x * y for x, y in zip(v, b))
-                v = [x - d * y for x, y in zip(v, b)]
+                d = sum(v[i] * y for i, y in b)
+                if d:
+                    for i, y in b:
+                        v[i] -= d * y
         rest = math.sqrt(sum(x * x for x in v))
         if rest < _RANK_TOLERANCE:
             return False
-        self.basis.append([x / rest for x in v])
+        # Each interior spline coordinate contributes a unit row. Keeping its
+        # thousands of zeroes made planning cubic. Omit only exact zeroes and
+        # preserve coordinate order, both projection passes and the rank test.
+        self.basis.append([(i, x / rest) for i, x in enumerate(v) if x])
         return True
 
 

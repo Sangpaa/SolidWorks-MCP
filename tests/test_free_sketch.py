@@ -128,6 +128,24 @@ def test_spline_points_are_dimensioned():
     assert plan.fully_defined
 
 
+def test_long_splines_between_concentric_arcs_keep_their_driving_dimensions():
+    """618 input points, four splines and a pair of concentric closing arcs."""
+    start = [12, -2]
+    lower = [[12 + 3 * i / 308, -2 + (i / 308) ** 2] for i in range(1, 309)]
+    upper = [[x, -y] for x, y in reversed([start, *lower[:-1]])]
+    chain = build_chain(start, [{"spline": lower[:154]}, {"spline": lower[154:]},
+                                {"arc": [15, 1], "center": [0, 0]},
+                                {"spline": upper[:154]}, {"spline": upper[154:]},
+                                {"arc": start, "center": [0, 0]}])
+    plan = plan_chain(chain)
+    assert chain.closed and plan.fully_defined and plan.user_count == 618
+    assert plan.relations == [("at_origin", 618)]
+    # Each arc fixes the second end's y once its x, the first end and the centre are held.
+    expected = [(axis, i, chain.points[i][k]) for i in chain.user_points
+                for k, axis in enumerate(("x", "y")) if not (axis == "y" and i in (309, 617))]
+    assert plan.dimensions == expected
+
+
 def test_points_on_the_axes_get_relations_not_zero_dimensions():
     plan = plan_chain(build_chain([0, 10], [{"line": [30, 10]}, {"line": [30, 0]}, {"line": [0, 10]}]))
     assert ("origin_x", 0) in plan.relations and ("origin_y", 2) in plan.relations
