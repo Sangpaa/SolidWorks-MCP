@@ -462,10 +462,55 @@ Times below are from a 2033-component, 212-mate assembly on SOLIDWORKS 2021.
   `uvx solidworks-mcp --selftest` with SolidWorks open: it shows which tool
   areas work on their installation and ends with where to report it.
 
-## 9. SOLIDWORKS Simulation through run_python
+## 9. SOLIDWORKS Simulation
 
-No tool drives Simulation yet; `run_python` can, with care. Seen on Simulation
-2021 (an education licence), checked against beam theory.
+Use `get_simulation_status()` to load the installed add-in and check that
+CosmosWorks is available. A successful connection does not establish solver
+authorization. `run_static_study` works on the current saved, single-solid
+part. It saves a new analysis copy under `output_dir/study_name`, keeps each
+mesh in a separate linear static study and returns to the source. Choose a
+new name for each run. Existing result directories are protected.
+
+Example arguments for a saved 80 × 20 × 10 mm box extending from the origin:
+
+```json
+{
+  "study_name": "Beam", "output_dir": "C:/temp/fea",
+  "material": "6061-T6 (SS)", "fixed_faces": ["-x"],
+  "loads": [{"faces": ["+x"], "point_mm": [80, 10, 5],
+             "force_n": [0, 0, -100], "torque_nm": [1, 0, 0]}],
+  "mesh_sizes_mm": [4, 2], "tolerance_ratio": 0.05
+}
+```
+
+- Use part coordinates throughout. A face selector can be a direction
+  (`+z`, `-x:inner`), a `list_faces` index (`#5`), a point `[x,y,z]` in mm
+  on a planar or curved face, or `{"face":"+x","point_mm":[80,10,5]}`.
+  Avoid edges. Inspect the resolved faces returned in `selection`.
+- Each load is one distributed coupling. Its `point_mm` is the application
+  point in the global part frame. The vectors are total force (N) and moment
+  (N·m) about that point across all selected faces. Combine contributions
+  on the same faces. A load at an offset introduces a moment. Verify the
+  load path and the meaning of the fully fixed support for each case.
+- Supply a library name and optionally a `.sldmat` path in `database`.
+  The default minimum factor of safety uses library yield and the von Mises
+  criterion. `yield_limit_mpa` passes a project-specific strength directly
+  to Simulation's detailed factor-of-safety method. The library stays intact.
+- Supply decreasing mesh sizes in mm. The tolerance equals size times
+  `tolerance_ratio`. Read `summary.json`, `summary.csv` and the stress and
+  displacement PNGs for each mesh. Changes are relative to the finer value.
+  Check singularities and local convergence before drawing conclusions.
+- Long add-in, mesh, solve and plot calls can return `pending=true`.
+  Collect the original call with `answer_dialog(wait_s=60)` until
+  `held_call_result` or an error arrives. Use `list_dialogs` for a modal.
+  If a mesh fails, previous saved studies remain available. Review the
+  stage, error text and solver log before choosing a new name for a retry.
+
+### Implementation notes
+
+The following observations were made on Simulation 2021 (an education
+licence), checked against beam theory. The static tool uses distributed
+remote loads with component readback, avoiding the AddForce3 issue below.
 
 - Load the add-in once: `sw.LoadAddIn(r"...\SOLIDWORKS\Simulation\cosworks.dll")`
   (the first load takes minutes), then `sw.GetAddInObject("SldWorks.Simulation").CosmosWorks`.

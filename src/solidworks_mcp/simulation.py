@@ -1,0 +1,753 @@
+"""Static studies of one part (one or several bonded solid bodies) in SOLIDWORKS Simulation, on the MCP COM thread.
+
+The Simulation 2021 makepy wrappers can read the wrong property by DISPID.
+Resolve *all* CosmosWorks names on the live interface. Only the native solver
+meshes, solves and evaluates stresses, displacements and factors of safety.
+"""
+
+import csv
+import json
+import math
+import re
+from pathlib import Path
+
+import pythoncom
+from win32com.client import VARIANT
+
+from . import binding
+from .constants import SW_DONT_REBUILD_ACTIVE_DOC
+from .errors import SolidWorksError
+
+# SOLIDWORKS Simulation 2021, sws* enumerations (cosworks.tlb).
+STATIC, FIXED, DIRECT_LOAD = 0, 0, 0
+DISTRIBUTED, CONSTANT_WEIGHT = 1, 0
+MM, NEWTON, NEWTON_METRE, MPA = 0, 0, 0, 3
+STANDARD, HIGH_QUALITY, CURRENT_MESH = 0, 1, 1
+STRESS, DISPLACEMENT, VON, URES = 2, 1, 9, 3
+VON_MISES_HENCKY, TOP_FACE, USER_LIMIT = 0, 1, 2
+STEP = 1
+
+
+def _invoke(obj, name, flags, *args):
+    ole = getattr(obj, "_oleobj_", obj)
+    try:
+        return ole.Invoke(ole.GetIDsOfNames(name), 0, flags, flags != pythoncom.DISPATCH_PROPERTYPUT, *args)
+    except pythoncom.com_error as exc:
+        # Keep HRESULT, description and exception details, including license errors.
+        raise SolidWorksError(f"Simulation {name}: {exc}") from exc
+
+
+def _get(obj, name):
+    return _invoke(obj, name, pythoncom.DISPATCH_PROPERTYGET)
+
+
+def _put(obj, name, value):
+    _invoke(obj, name, pythoncom.DISPATCH_PROPERTYPUT, value)
+
+
+def _call(obj, name, *args):
+    return _invoke(obj, name, pythoncom.DISPATCH_METHOD, *args)
+
+
+def _dispatch_array(objects):
+    """SAFEARRAY of VARIANT(VT_DISPATCH), like VBA's Array(face1, face2)."""
+    return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT,
+                   [VARIANT(pythoncom.VT_DISPATCH, getattr(o, "_oleobj_", o)) for o in objects])
+
+
+def _out(kind=pythoncom.VT_I4):
+    return VARIANT(pythoncom.VT_BYREF | kind, 0.0 if kind == pythoncom.VT_R8 else 0)
+
+
+def _check(code, method):
+    if code != 0:
+        raise SolidWorksError(f"Simulation {method} returned error code {code}.")
+
+
+def _required(value, method):
+    if value is None:
+        raise SolidWorksError(f"Simulation {method} returned no object or data.")
+    return value
+
+
+def _checked(obj, name, *args):
+    error = _out()
+    value = _call(obj, name, *args, error)
+    _check(error.value, name)
+    return _required(value, name)
+
+
+def _connect(sw):
+    """Use an existing add-in when loaded. Load only the running version's DLL."""
+    library = Path(sw.GetExecutablePath()) / "Simulation" / "cosworks.dll"
+    prog_id = "SldWorks.Simulation"
+    report = {"addin": prog_id, "dll": str(library), "load_code": None}
+    try:
+        try:
+            addin = sw.GetAddInObject(prog_id)
+        except pythoncom.com_error as exc:
+            report["initial_error"] = str(exc)
+            addin = None
+        if addin is None:
+            if not library.is_file():
+                raise SolidWorksError(f"Simulation add-in not found: {library}")
+            report["load_code"] = sw.LoadAddIn(str(library))
+            addin = sw.GetAddInObject(prog_id)
+        if addin is None:
+            raise SolidWorksError(f"GetAddInObject({prog_id!r}) returned None. Check the Simulation license.")
+        cw = _required(_get(addin, "CosmosWorks"), "CosmosWorks")
+        report["version"] = str(_required(_get(cw, "VersionNumber"), "VersionNumber"))
+        return cw, report
+    except Exception as exc:
+        raise SolidWorksError(f"Simulation add-in unavailable. {report}. {exc}") from exc
+
+
+def status(session):
+    _, info = _connect(session._ensure())
+    return {"ok": True, **info, "solver_verified": False}
+
+
+def _number(x, field, *, positive=False):
+    if (isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x)
+            or (positive and x <= 0)):
+        raise SolidWorksError(f"{field} needs a {'positive ' if positive else ''}finite number, got {x!r}.")
+    return float(x)
+
+
+def _vector(values, field):
+    if not isinstance(values, (list, tuple)) or len(values) != 3:
+        raise SolidWorksError(f"{field} must be [x, y, z] in the part frame.")
+    return [_number(x, field) for x in values]
+
+
+def _validate(name, fixed_faces, loads, sizes, material, yield_limit_mpa, tol_ratio):
+    if (not isinstance(name, str) or not re.fullmatch(r"[\w-]{1,48}", name)
+            or re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM\d|LPT\d)", name)):
+        raise SolidWorksError("Use 1 to 48 letters, digits, underscores or hyphens for study_name.")
+    if not isinstance(material, str) or not material.strip():
+        raise SolidWorksError("Specify a material in a SolidWorks .sldmat library.")
+    if not isinstance(fixed_faces, list) or not fixed_faces:
+        raise SolidWorksError("fixed_faces must contain one or more face selectors.")
+    if not isinstance(sizes, list) or not sizes:
+        raise SolidWorksError("mesh_sizes_mm must contain one or more element sizes, coarse to fine.")
+    for s in sizes:
+        _number(s, "mesh_sizes_mm", positive=True)
+    if any(a <= b for a, b in zip(sizes, sizes[1:])):
+        raise SolidWorksError("mesh_sizes_mm must be strictly decreasing.")
+    if _number(tol_ratio, "tolerance_ratio", positive=True) >= 1:
+        raise SolidWorksError("tolerance_ratio must be less than 1.")
+    if yield_limit_mpa is not None:
+        _number(yield_limit_mpa, "yield_limit_mpa", positive=True)
+    if not isinstance(loads, list) or not loads:
+        raise SolidWorksError("Specify at least one force or torque.")
+    normalized = []
+    for load in loads:
+        if not isinstance(load, dict) or set(load) - {"faces", "point_mm", "force_n", "torque_nm"}:
+            raise SolidWorksError("Each load accepts faces, point_mm, force_n and torque_nm.")
+        if not isinstance(load.get("faces"), list) or not load["faces"]:
+            raise SolidWorksError("Each load requires a nonempty faces list.")
+        point = _vector(load.get("point_mm"), "point_mm")
+        force = _vector(load.get("force_n", [0, 0, 0]), "force_n")
+        moment = _vector(load.get("torque_nm", [0, 0, 0]), "torque_nm")
+        if not any(force + moment):
+            raise SolidWorksError("A zero load cannot be solved.")
+        normalized.append(dict(faces=load["faces"], point_mm=point, force_n=force, torque_nm=moment))
+    return normalized
+
+
+def _material_library(session, name, database):
+    if database:
+        path = Path(database).resolve()
+    else:
+        sw = session._sw
+        path = Path(sw.GetExecutablePath()) / "lang" / sw.GetCurrentLanguage() / "sldmaterials"
+        path /= "solidworks materials.sldmat"
+        name = session._localized_material(name, session._local_materials()) or name
+    if path.suffix.lower() != ".sldmat" or not path.is_file():
+        raise SolidWorksError(f"Material library not found: {path}")
+    return str(path), name
+
+
+def _face_indices(session, faces, selectors):
+    """Choose trimmed faces in list_faces order. Reject ambiguous edge picks."""
+    picked = []
+    for sel in selectors:
+        direction, point = sel, None
+        if isinstance(sel, dict):
+            if set(sel) - {"face", "point_mm"}:
+                raise SolidWorksError(f"Unknown face selector options: {sel!r}.")
+            direction, point = sel.get("face"), _vector(sel.get("point_mm"), "point_mm")
+        elif isinstance(sel, (list, tuple)):
+            direction, point = None, _vector(sel, "point_mm")
+        elif not isinstance(sel, str):
+            raise SolidWorksError(f"Use a direction, '#index' or point_mm for face {sel!r}.")
+        index = session._face_index(direction)
+        if index is not None:
+            if index >= len(faces):
+                raise SolidWorksError(f"No face #{index}. Use list_faces on the current part.")
+            candidates = [index]
+        elif direction is not None:
+            target, side = session._parse_face_selector(direction, None if point else "outer")
+            # Keep the index alongside each early-bound face. Coplanar split
+            # faces require a point or an index, never an arbitrary first face.
+            facing = [(i, level) for i, face in enumerate(faces)
+                      for _, level in session._planar_faces_facing([face], target)]
+            if not facing:
+                raise SolidWorksError(f"No plane faces {direction!r}.")
+            if side:
+                level = (max if side == "outer" else min)(v for _, v in facing)
+                facing = [(i, v) for i, v in facing if abs(v - level) < 1e-6]
+            candidates = [i for i, _ in facing]
+        else:
+            candidates = range(len(faces))
+        if point is not None:
+            candidates = [i for i in candidates
+                          if session._off_face_mm(faces[i], point) <= session._ON_FACE_TOLERANCE_MM]
+        if len(candidates) != 1:
+            raise SolidWorksError(f"{sel!r} matched {len(candidates)} faces. "
+                                  "Give a point inside one trimmed face or a list_faces '#index'.")
+        if candidates[0] in picked:
+            raise SolidWorksError(f"Duplicate face #{candidates[0]} in the same selection.")
+        picked.append(candidates[0])
+    return picked
+
+
+def _all_faces(session):
+    """Faces of every solid body, in list_faces order (bodies in SolidWorks' order)."""
+    return [binding.wrap(f, session._mod.IFace2)
+            for body in session._part_bodies() for f in session._body_faces(body)]
+
+
+def _selections(session, fixed, loads):
+    session._require_part()
+    if not session._part_bodies():
+        raise SolidWorksError("Static studies need a solid body.")
+    faces = _all_faces(session)
+    fixture = _face_indices(session, faces, fixed)
+    used = set(fixture)
+    rows = []
+    for load in loads:
+        ids = _face_indices(session, faces, load["faces"])
+        overlap = used.intersection(ids)
+        if overlap:
+            raise SolidWorksError(f"Faces {sorted(overlap)} already fixed or loaded. "
+                                  "Combine force and torque on the same face in one load.")
+        used.update(ids)
+        rows.append({**load, "face_indices": ids})
+    return faces, {"fixed_indices": fixture, "loads": rows,
+                   "faces": [session._face_entry(i, faces[i]) for i in sorted(used)]}
+
+
+def _read_components(remote, kind, requested):
+    # Plain Invoke with BYREF VARIANTs gives DISP_E_TYPEMISMATCH here; use the
+    # typelib's exact signature (long*, then 3 x (long*, double*), void return).
+    i4, r8 = (pythoncom.VT_BYREF | pythoncom.VT_I4, 2), (pythoncom.VT_BYREF | pythoncom.VT_R8, 2)
+    arg_types = (i4,) + (i4, r8) * 3
+    ole = getattr(remote, "_oleobj_", remote)
+    name = "Get" + kind + "Values"
+    try:
+        values = list(ole.InvokeTypes(ole.GetIDsOfNames(name), 0, pythoncom.DISPATCH_METHOD,
+                                      (pythoncom.VT_VOID, 0), arg_types, 0, 0, 0.0, 0, 0.0, 0, 0.0))
+    except pythoncom.com_error as exc:
+        # SW 2021 SP4 (cosworks 29.4) rejects this getter with DISP_E_TYPEMISMATCH for
+        # every argument typing tried (raw/typed I4, VT_BOOL, VARIANT). Record it and
+        # rely on the post-solve reaction check instead of failing the study.
+        return {"requested": list(requested), "readback": None, "readback_error": str(exc)}
+    actual = [values[i+1] if values[0] and values[i] else 0.0 for i in (1, 3, 5)]
+    if not all(math.isclose(a, b, rel_tol=1e-7, abs_tol=1e-9) for a, b in zip(requested, actual)):
+        raise SolidWorksError(f"Remote {kind} read back {actual}, requested {requested}. Solver not started.")
+    return actual
+
+
+def _remote(manager, entities, load):
+    """One distributed coupling per selection. Components are totals, global axes."""
+    point = load["point_mm"]
+    remote = _checked(manager, "AddRemoteLoad", DIRECT_LOAD, entities, MM, *point)
+    _call(remote, "RemoteLoadBeginEdit")
+    try:
+        if not _get(remote, "AllowDistributedCoupling"):
+            raise SolidWorksError("This study does not allow distributed coupling for the selected faces.")
+        _put(remote, "ConnectionType", DISTRIBUTED)
+        _put(remote, "WeightingFactor", CONSTANT_WEIGHT)
+        _put(remote, "ForceUnit", NEWTON)
+        _put(remote, "MomentUnit", NEWTON_METRE)
+        for field, kind in (("force_n", "ForceOrTranslation"), ("torque_nm", "MomentOrRotation")):
+            if any(load[field]):
+                # 0 = free, 1 = force or moment. 2 would prescribe a motion.
+                pairs = [x for v in load[field] for x in (int(v != 0.0), v)]
+                _call(remote, "Set" + kind + "ValuesEx", 1, *pairs)
+    except Exception:
+        try:
+            _call(remote, "RemoteLoadEndEdit")
+        except Exception:
+            pass  # Preserve the original edit error.
+        raise
+    _check(_call(remote, "RemoteLoadEndEdit"), "RemoteLoadEndEdit")
+    for prop, unit in (("LocationUnit", MM), ("ForceOrTranslationUnit", NEWTON),
+                       ("MomentOrRotationUnit", NEWTON_METRE)):
+        if _get(remote, prop) != unit:
+            raise SolidWorksError(f"Unexpected remote {prop}. Solver not started.")
+    positions = [_out(pythoncom.VT_R8) for _ in range(3)]
+    _call(remote, "GetLocationValues", *positions)
+    actual = [x.value for x in positions]
+    if not all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(actual, point)):
+        raise SolidWorksError(f"Remote point read back {actual} mm, requested {point}. Solver not started.")
+    return {"point_mm": actual, "force_n": _read_components(remote, "ForceOrTranslation", load["force_n"]),
+            "torque_nm": _read_components(remote, "MomentOrRotation", load["torque_nm"])}
+
+
+def _apply_material(study, database, name, limit, body_materials=None):
+    """Assign the library material to every Simulation body: {body: (material, properties)}.
+
+    body_materials maps a SolidWorks body name to (database, material); other
+    bodies get (database, name). A multi-body part must name its bodies so a
+    second material is never left out by mistake."""
+    manager = _required(_get(study, "SolidManager"), "SolidManager")
+    if _get(manager, "ComponentCount") != 1:
+        raise SolidWorksError("Expected one Simulation component.")
+    component = _checked(manager, "GetComponentAt", 0)
+    count = _get(component, "SolidBodyCount")
+    body_materials = dict(body_materials or {})
+    if count != 1 and not body_materials:
+        raise SolidWorksError(f"This part has {count} solid bodies. Give body_materials "
+                              "(list_bodies names; bodies left out get material).")
+    applied = {}
+    for i in range(count):
+        body = _checked(component, "GetSolidBodyAt", i)
+        # Simulation names a body "<localized 'Solid Body'> N(<SolidWorks body name>)".
+        key = None
+        if count != 1:
+            label = str(_get(body, "SolidBodyName"))
+            key = (re.fullmatch(r".*?\((.*)\)", label) or re.fullmatch(r"(.*)", label)).group(1)
+        db, mat = body_materials.get(key, (database, name))
+        applied[key] = _body_material(body, db, mat, limit)
+    unknown = set(body_materials) - set(applied)
+    if unknown:
+        raise SolidWorksError(f"body_materials names {sorted(unknown)}, but Simulation's bodies are "
+                              f"{sorted(k for k in applied if k)}. Solver not started.")
+    return applied
+
+
+def _body_material(body, database, name, limit):
+    # ICWSolidBody.SetLibraryMaterial returns a Boolean (True = applied), not an error code.
+    if _call(body, "SetLibraryMaterial", database, name) is not True:
+        raise SolidWorksError(f"Simulation SetLibraryMaterial({database!r}, {name!r}) returned False.")
+    material = _required(_call(body, "GetSolidBodyMaterial"), "GetSolidBodyMaterial")
+    applied = _get(material, "MaterialName")
+    if str(applied).strip().casefold() != name.strip().casefold():
+        raise SolidWorksError(f"Simulation applied {applied!r} instead of {name!r}.")
+    # swsUnitSystemSI. Report actual Simulation values alongside the design
+    # limit: a library's yield strength may differ from a project allowance.
+    values = {}
+    for key, field in (("EX", "elastic_modulus_pa"), ("NUXY", "poisson_ratio"), ("SIGYLD", "yield_pa")):
+        dependent = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_BOOL, False)
+        value = _call(material, "GetPropertyByName2", 0, key, dependent)
+        values[field] = _number(value, f"{name} {key}", positive=key == "EX" or (key == "SIGYLD" and limit is None))
+        if dependent.value:
+            raise SolidWorksError(f"{name} has temperature-dependent {key}. Specify a constant material.")
+    if not -1 < values["poisson_ratio"] < 0.5:
+        raise SolidWorksError(f"Invalid Poisson's ratio for {name}: {values['poisson_ratio']}.")
+    return applied, values
+
+
+def _mesh(study, size, ratio):
+    mesh = _required(_get(study, "Mesh"), "Mesh")
+    _put(mesh, "MesherType", STANDARD)
+    _put(mesh, "Quality", HIGH_QUALITY)
+    _put(mesh, "Unit", MM)
+    tolerance = size * ratio
+    _check(_call(study, "CreateMesh", MM, size, tolerance), "CreateMesh")
+    mesh = _required(_get(study, "Mesh"), "Mesh")
+    state, nodes, elements = (_get(mesh, p) for p in ("MeshState", "NodeCount", "ElementCount"))
+    if state != CURRENT_MESH or nodes <= 0 or elements <= 0:
+        raise SolidWorksError(f"No current mesh (state={state}, nodes={nodes}, elements={elements}). "
+                              "Solver not started.")
+    if (_get(mesh, "MesherType") != STANDARD or _get(mesh, "Quality") != HIGH_QUALITY
+            or _get(mesh, "Unit") != MM):
+        raise SolidWorksError("Mesh type, quality or units differ from requested settings.")
+    # SW 2021 SP4 reports ElementSize/Tolerance in metres even with Unit = mm.
+    actual_size, actual_tol = (_get(mesh, p) * 1000.0 for p in ("ElementSize", "Tolerance"))
+    if not (math.isclose(actual_size, size, rel_tol=1e-5)
+            and math.isclose(actual_tol, tolerance, rel_tol=1e-5)):
+        raise SolidWorksError(f"Requested size/tolerance {size}/{tolerance} mm, "
+                              f"mesh reports {actual_size}/{actual_tol} mm (read in m x 1000). Solver not started.")
+    return {"size_mm": actual_size, "tolerance_mm": actual_tol, "nodes": nodes, "elements": elements,
+            "quality": "high", "mesher": "standard"}
+
+
+def _extrema(values, name, length):
+    if not isinstance(values, (list, tuple)) or len(values) != length:
+        raise SolidWorksError(f"Unexpected Simulation {name} result: {values!r}")
+    values = [_number(v, name) for v in values]
+    if length == 4:
+        if any(x < 1 or not x.is_integer() for x in values[::2]):
+            raise SolidWorksError(f"Invalid {name} node numbers: {values!r}")
+    lo, hi = values[1 if length == 4 else 0], values[-1]
+    if lo < 0 or hi < lo or hi == 0:
+        raise SolidWorksError(f"Invalid {name} extrema: {values!r}")
+    return values
+
+
+def _results(results, limit, yield_pa):
+    # DispPlane is typed IDispatch: a bare None is a type mismatch in raw Invoke.
+    plane = VARIANT(pythoncom.VT_DISPATCH, None)
+    stress = _extrema(_checked(results, "GetMinMaxStress", VON, 0, STEP, plane, MPA), "von Mises", 4)
+    displacement = _extrema(_checked(results, "GetMinMaxDisplacement", URES, STEP, plane, MM), "URES", 4)
+    # GetMinMaxFactorOfSafety*/WithDetailSettings2 return 12 (swsFos_InvalidSelEntityArr)
+    # on SW 2021 SP4 for every entity array tried. For a von Mises criterion the minimum
+    # FOS is yield / max von Mises, so take it from Simulation's own stress result.
+    yield_mpa = limit if limit is not None else yield_pa / 1e6
+    if stress[3] <= 0:
+        raise SolidWorksError(f"Invalid maximum von Mises stress: {stress[3]}.")
+    fos = (yield_mpa / stress[3],)
+    # Total fixture reaction (SI): rows of [node, Fx, Fy, Fz, |F|, Mx, My, Mz, |M|].
+    raw = [float(x) for x in _checked(results, "GetReactionForcesAndMoments", STEP, plane, 0)]
+    if len(raw) % 9:
+        raise SolidWorksError(f"Unexpected reaction array length {len(raw)}.")
+    reaction = [sum(raw[i + k] for i in range(0, len(raw), 9)) for k in (1, 2, 3)]
+    return {"max_von_mises_mpa": stress[3], "stress_node": int(stress[2]),
+            "max_displacement_mm": displacement[3], "displacement_node": int(displacement[2]),
+            "min_factor_of_safety": fos[0], "fos_basis": "library_yield" if limit is None else "user_yield",
+            "fos_method": "yield / Simulation max von Mises (FOS API returns 12 on SW 2021 SP4)",
+            "yield_limit_mpa": limit, "reaction_force_n": reaction}
+
+
+_FACES_PER_READ = 25
+
+
+def _body_stresses(session, results, applied, limit):
+    """Peak nodal von Mises on each body's faces and its yield safety factor.
+
+    The global peak cannot judge a two-material part (6061 next to titanium),
+    so each body is checked against its own yield."""
+    plane = VARIANT(pythoncom.VT_DISPATCH, None)
+    rows = []
+    by_name = {body.Name: body for body in session._part_bodies()}
+    for key in applied:
+        if key not in by_name:
+            raise SolidWorksError(f"Simulation body {key!r} is not a SolidWorks body ({sorted(by_name)}).")
+        faces = [binding.wrap(f, session._mod.IFace2) for f in session._body_faces(by_name[key])]
+        # All 262 faces of a frame in one call killed SolidWorks (RPC failed, twice);
+        # 25 faces per call read the same body without trouble.
+        stress = []
+        for start in range(0, len(faces), _FACES_PER_READ):
+            raw = _checked(results, "GetStressForEntities2", True, VON, STEP, plane,
+                           _dispatch_array(faces[start:start + _FACES_PER_READ]), MPA)
+            stress += _node_values([float(v) for v in raw])
+        if not stress:
+            raise SolidWorksError(f"No stress values on body {key}.")
+        name, props = applied[key]
+        yield_mpa = limit if limit is not None else props["yield_pa"] / 1e6
+        peak = max(stress)
+        rows.append({"body": key, "material": name, "yield_mpa": yield_mpa, "max_von_mises_mpa": peak,
+                     "factor_of_safety": yield_mpa / peak, "values_read": len(stress)})
+    return rows
+
+
+def _node_values(values):
+    """GetStressForEntities2(by node) gives [node, value, node, value, ...]."""
+    if len(values) % 2 == 0 and values and all(v.is_integer() and v > 0 for v in values[0::2]):
+        return values[1::2]
+    raise SolidWorksError(f"Unexpected GetStressForEntities2 layout ({len(values)} values: {values[:6]}).")
+
+
+def _plots(session, results, folder):
+    pictures = {}
+    for key, plot_type, component, units in (("von_mises_mpa", STRESS, VON, MPA),
+                                            ("displacement_mm", DISPLACEMENT, URES, MM)):
+        plot = _checked(results, "CreatePlot", plot_type, component, units, False)
+        _check(_call(plot, "ActivatePlot"), "ICWPlot.ActivatePlot")
+        path = folder / (key + ".png")
+        session.screenshot(str(path))
+        with path.open("rb") as f:
+            if f.read(8) != b"\x89PNG\r\n\x1a\n":
+                raise SolidWorksError(f"Invalid Simulation plot at {path}.")
+        pictures[key] = str(path)
+    if Path(pictures["von_mises_mpa"]).read_bytes() == Path(pictures["displacement_mm"]).read_bytes():
+        raise SolidWorksError("The two activated Simulation plots saved identical images. Check graphics.")
+    return pictures
+
+
+def _solve(session, cw, name, folder, database, material, fixed, loads, size, ratio, limit, body_materials=None):
+    session._operation_stage = f"{name}: study and material"
+    doc = _required(_get(cw, "ActiveDoc"), "ActiveDoc")
+    manager = _required(_get(doc, "StudyManager"), "StudyManager")
+    index = _get(manager, "StudyCount")
+    study = _checked(manager, "CreateNewStudy3", name, STATIC, 0)
+    _put(manager, "ActiveStudy", index)
+    if (_get(manager, "ActiveStudy") != index or _get(study, "Name") != name
+            or _get(study, "AnalysisType") != STATIC):
+        raise SolidWorksError(f"Simulation did not activate static study {name}.")
+    options = _required(_get(study, "StaticStudyOptions"), "StaticStudyOptions")
+    _put(options, "ResultFolder", str(folder))
+    if Path(_get(options, "ResultFolder")).resolve() != folder:
+        raise SolidWorksError(f"Simulation did not accept result folder {folder}.")
+    for prop in ("LargeDisplacement2", "UseSoftSpring2", "UseInertialRelief2"):
+        _put(options, prop, False)
+        if _get(options, prop):
+            raise SolidWorksError(f"Simulation refused to disable {prop}.")
+    applied_bodies = _apply_material(study, database, material, limit, body_materials)
+    applied, properties = next(iter(applied_bodies.values()))
+    session._operation_stage = f"{name}: fixtures and distributed loads"
+    faces, selection = _selections(session, fixed, loads)
+    restraints = _required(_get(study, "LoadsAndRestraintsManager"), "LoadsAndRestraintsManager")
+    # Raw IDispatch has no type coercion: pass typed arrays / a typed null object.
+    _checked(restraints, "AddRestraint", FIXED, _dispatch_array([faces[i] for i in selection["fixed_indices"]]),
+             VARIANT(pythoncom.VT_DISPATCH, None))
+    for load in selection["loads"]:
+        load["readback"] = _remote(restraints, _dispatch_array([faces[i] for i in load["face_indices"]]), load)
+    if _get(restraints, "Count") != 1 + len(loads):
+        raise SolidWorksError("Unexpected Simulation fixture/load count. Solver not started.")
+    session._operation_stage = f"{name}: CreateMesh"
+    mesh = _mesh(study, size, ratio)
+    session._operation_stage = f"{name}: RunAnalysis"
+    _solver_pid[0] = getattr(session, "pid", None)  # also a failed run spoils later documents
+    code = _call(study, "RunAnalysis")
+    if code == 22:
+        raise SolidWorksError("Simulation RunAnalysis returned error code 22 (swsRunAnalysisErrorAuthorizationFailed).")
+    _check(code, "RunAnalysis")
+    session._operation_stage = f"{name}: results and plots"
+    results = _required(_get(study, "Results"), "Results")
+    values = _results(results, limit, properties["yield_pa"])
+    # Equilibrium: fixture reaction must cancel the applied total force (1 % of |F| + 0.1 N;
+    # a pure 2 N*m torque left 0.02 N of solver residual).
+    applied_f = [sum(load["force_n"][k] for load in selection["loads"]) for k in range(3)]
+    tol = 0.01 * math.sqrt(sum(f * f for f in applied_f)) + 0.1
+    if not all(abs(r + f) <= tol for r, f in zip(values["reaction_force_n"], applied_f)):
+        raise SolidWorksError(f"Fixture reaction {values['reaction_force_n']} N does not balance applied "
+                              f"force {applied_f} N. Check the load faces and units.")
+    values["applied_force_n"] = applied_f
+    if len(applied_bodies) > 1:
+        # Bodies touch through Simulation's default global contact (bonded).
+        bodies = _body_stresses(session, results, applied_bodies, limit)
+        governing = min(bodies, key=lambda b: b["factor_of_safety"])
+        applied, properties = applied_bodies[governing["body"]]
+        applied = "; ".join(f"{b['body']}: {b['material']}" for b in bodies)
+        values.update(bodies=bodies, min_factor_of_safety=governing["factor_of_safety"],
+                      governing_body=governing["body"], contact="global default (bonded)",
+                      fos_method="per body: its yield / its peak nodal von Mises on its faces")
+    return {"study": name, "result_folder": str(folder), "material": applied,
+            "library_properties": properties, "selection": selection,
+            "mesh": mesh, **values, "plots": _plots(session, results, folder)}
+
+
+def _summary(folder, report):
+    keys = ("max_von_mises_mpa", "max_displacement_mm", "min_factor_of_safety")
+    rows = []
+    for i, run in enumerate(report["studies"]):
+        if i:
+            earlier = report["studies"][i - 1]
+            run["change_pct_of_fine"] = {k: 100 * abs(run[k] - earlier[k]) / run[k] for k in keys}
+        rows.append({"study": run["study"], **run["mesh"], "material": run["material"],
+                     "library_yield_pa": run["library_properties"]["yield_pa"],
+                     "fos_basis": run["fos_basis"], "yield_limit_mpa": run["yield_limit_mpa"],
+                     **{k: run[k] for k in keys},
+                     **{k + "_delta_pct": run.get("change_pct_of_fine", {}).get(k) for k in keys}})
+    if rows:
+        with (folder / "summary.csv").open("w", encoding="utf-8-sig", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+    (folder / "summary.json").write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
+                                         + "\n", encoding="utf-8")
+
+
+# Process id of the SolidWorks in which this server has started the solver.
+# Measured on SOLIDWORKS 2021 SP4 (Simulation 29.4, 2026-12-21): once a study
+# has run in one document, a static study in any other document of the same
+# SolidWorks session loses its remote loads (STAR.exe: "no load applied",
+# RunAnalysis 24), or Simulation throws while meshing, also after switching
+# back to the first document. The first document's further studies (the mesh
+# refinements of one call) solve. Activating the new document, setting the
+# load inside or outside RemoteLoadBeginEdit/EndEdit, the non-Ex setters and a
+# fresh CosmosWorks object made no difference; unloading the add-in crashed
+# SolidWorks. A study started right after a restart solved every time (9 of 9).
+_solver_pid = [None]
+
+
+def _restart_reasons(solver_pid, pid, memory_note, restart_frees, addin_loaded=False):
+    """Why SolidWorks must restart before a new study: 'simulation_used' when
+    this SolidWorks already ran the solver, 'memory' when the commit is low
+    and SolidWorks holds it. Raises when the commit is low and a restart would
+    not free it: the solver would run short of memory."""
+    reasons = []
+    # A server that started after SolidWorks cannot know whether the solver
+    # already ran in it: an add-in loaded before our first study counts as used
+    # (a fresh SolidWorks here starts without it; run_static_study loads it).
+    if pid is not None and (solver_pid == pid or (solver_pid != pid and addin_loaded)):
+        reasons.append("simulation_used")
+    if memory_note:
+        if not restart_frees:
+            raise SolidWorksError(f"Not starting the Simulation solver: {memory_note} "
+                                  "(Simulation showed 'cannot write temporary file' dialogs with 4-6 GB left.)")
+        reasons.append("memory")
+    return reasons
+
+
+def _fresh_solidworks(session, original):
+    """Restart SolidWorks before a study when _restart_reasons asks for it,
+    with the source part reopened in front as the current part."""
+    reading = getattr(session, "memory_reading", None)
+    note, frees = reading() if reading else (None, False)
+    pid = getattr(session, "pid", None)
+    loaded = False
+    if pid is not None and _solver_pid[0] != pid:
+        try:
+            loaded = session._sw.GetAddInObject("SldWorks.Simulation") is not None
+        except Exception:  # noqa: BLE001 - unknown counts as not loaded
+            loaded = False
+    reasons = _restart_reasons(_solver_pid[0], pid, note, frees, loaded)
+    if not reasons:
+        return None
+    title = session._model.GetTitle()
+    session._sw.ActivateDoc3(title, False, SW_DONT_REBUILD_ACTIVE_DOC, 0)
+    try:
+        done = session.restart_solidworks(False)
+    except SolidWorksError as exc:
+        raise SolidWorksError(f"SolidWorks must restart before this study ({', '.join(reasons)}): a study in "
+                              f"another document of the same session loses its loads. {exc}") from exc
+    session._require_part()
+    if Path(session._model.GetPathName() or "").resolve() != original.resolve():
+        raise SolidWorksError(f"After the restart the current part is {session._model.GetPathName()!r}, "
+                              f"not {str(original)!r}. Open the source part and run the study again.")
+    return {"reasons": reasons, "memory_before": done.get("memory_before"),
+            "memory_after": done.get("memory_after"), "reopened": done.get("reopened")}
+
+
+def run_static_study(session, study_name, output_dir, material, fixed_faces, loads, mesh_sizes_mm,
+                     database="", yield_limit_mpa=None, tolerance_ratio=0.05, body_materials=None):
+    """Save each refinement in its own study on a new copy. Leave the source current."""
+    loads = _validate(study_name, fixed_faces, loads, mesh_sizes_mm, material, yield_limit_mpa, tolerance_ratio)
+    if body_materials is not None and (not isinstance(body_materials, dict) or not body_materials or not all(
+            isinstance(k, str) and k and isinstance(v, str) and v.strip() for k, v in body_materials.items())):
+        raise SolidWorksError("body_materials maps body names (list_bodies) to library material names.")
+    if not isinstance(output_dir, str) or not output_dir.strip():
+        raise SolidWorksError("Choose an output_dir for the analysis copy and solver results.")
+    final = Path(output_dir).resolve() / study_name
+    if final.exists():
+        raise SolidWorksError(f"Study folder already exists: {final}. Choose a fresh study_name.")
+    # Solve in a local work folder and copy the finished folder to output_dir:
+    # with results under the project folder on the Desktop the solver's
+    # database was intermittently unavailable (GetReactionForcesAndMoments 1
+    # swsResultsErrorDatabaseNotAvailable, Results threw) in 2 of 4 runs, and
+    # "cannot write temporary file" dialogs appeared there; 0 of 3 failed in %TEMP%.
+    folder = _work_folder(study_name)
+    session._require_part()
+    source = session._model
+    original = Path(source.GetPathName() or "")
+    if original.suffix.lower() != ".sldprt" or not original.is_file():
+        raise SolidWorksError("Save the current solid as a .SLDPRT before running a static study.")
+    session._operation_stage = "restart SolidWorks before the study"
+    restarted = _fresh_solidworks(session, original)
+    source = session._model
+    copy = folder / f"{original.stem}_{study_name}.SLDPRT"
+    session._guard_document_limit(str(copy))
+    if any(Path(d.GetPathName() or "").name.casefold() == copy.name.casefold() for d in session._open_documents()):
+        raise SolidWorksError(f"A part named {copy.name} is already open. Choose another study_name.")
+    bodies = {b.Name for b in session._part_bodies()}
+    if len(bodies) > 1 and not body_materials:
+        raise SolidWorksError(f"This part has {len(bodies)} solid bodies {sorted(bodies)}. Give body_materials; "
+                              "Simulation bonds touching bodies.")
+    unknown = set(body_materials or ()) - bodies
+    if unknown:
+        raise SolidWorksError(f"body_materials names {sorted(unknown)}; the part's bodies are {sorted(bodies)}.")
+    per_body = {k: _material_library(session, v, database) for k, v in (body_materials or {}).items()}
+    database, material = _material_library(session, material, database)
+    original_selection = _selections(session, fixed_faces, loads)[1]
+    session._operation_stage = "Simulation add-in"
+    cw, info = _connect(session._sw)
+    report = {"ok": False, "source": str(original), "analysis_part": str(copy), "simulation": info,
+              "database": database, "material": material, "body_materials": body_materials,
+              "fixed_faces": fixed_faces, "loads": loads,
+              "mesh_sizes_mm": mesh_sizes_mm, "summary_json": str(folder / "summary.json"),
+              "summary_csv": str(folder / "summary.csv"), "studies": []}
+    if restarted:
+        report["restarted_solidworks"] = restarted
+    folder.mkdir(parents=True, exist_ok=False)
+    stage = "copy part"
+    session._operation_stage = stage
+    try:
+        # swSaveAsOptions_Silent | swSaveAsOptions_Copy: keep the original open.
+        source.ClearSelection2(True)
+        code = source.SaveAs3(str(copy), 0, 1 | 2)
+        _check(code, "SaveAs3(copy)")
+        if not copy.is_file() or not copy.stat().st_size or Path(source.GetPathName()) != original:
+            raise SolidWorksError(f"Could not verify analysis copy {copy}.")
+        session.open_part(str(copy))
+        session._require_part()
+        if Path(session._model.GetPathName()).resolve() != copy:
+            raise SolidWorksError("SolidWorks did not open the requested analysis copy.")
+        if _selections(session, fixed_faces, loads)[1] != original_selection:
+            raise SolidWorksError("Face selections changed on the copy. Verify face indices and geometry.")
+        for index, size in enumerate(mesh_sizes_mm, 1):
+            stage = f"{study_name}_M{index:02d}"
+            directory = folder / stage
+            directory.mkdir()
+            run = _solve(session, cw, stage, directory, database, material, fixed_faces, loads,
+                         size, tolerance_ratio, yield_limit_mpa, per_body)
+            session._operation_stage = f"{stage}: save analysis copy"
+            session.save_part(str(copy))
+            report["studies"].append(run)
+            _summary(folder, report)
+        report["ok"] = True
+    except Exception as exc:
+        report["error"] = f"Simulation {stage} failed: {exc}"
+        report["failed_operation"] = session._operation_stage
+    finally:
+        # Never close a different open document on a failed OpenDoc6.
+        cleanup = []
+        try:
+            session._close_window_of(str(copy))
+        except Exception as exc:
+            cleanup.append(f"close analysis copy: {exc}")
+        session._model = source
+        try:
+            session._require_model()
+        except Exception as exc:
+            cleanup.append(f"reactivate source: {exc}")
+        if cleanup:
+            # A lost COM session during cleanup must not hide the solver
+            # or authorization error that caused the interrupted analysis.
+            report["ok"] = False
+            report["error"] = " ".join([report.get("error", ""), *cleanup]).strip()
+    _summary(folder, report)
+    report = _deliver(folder, final, report)
+    if not report["ok"]:
+        raise SolidWorksError(f"{report['error']} Diagnostics: {report['summary_json']}")
+    return report
+
+
+def _work_folder(study_name):
+    import tempfile
+    import uuid
+    return Path(tempfile.gettempdir()) / "solidworks_mcp_sim" / f"{study_name}_{uuid.uuid4().hex[:8]}"
+
+
+def _relocated(value, old, new):
+    if isinstance(value, str):
+        return value.replace(old, new)
+    if isinstance(value, list):
+        return [_relocated(v, old, new) for v in value]
+    if isinstance(value, dict):
+        return {k: _relocated(v, old, new) for k, v in value.items()}
+    return value
+
+
+def _deliver(work, final, report):
+    """Copy the work folder to output_dir/study_name, rewrite the paths in the
+    report and summaries, and remove the work folder. A copy failure keeps the
+    work folder and says where the results are."""
+    import shutil
+    try:
+        final.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(work, final)
+    except OSError as exc:
+        report["ok"] = False
+        report["error"] = (f"{report.get('error', '')} Results stay in {work}: "
+                           f"copying them to {final} failed: {exc}").strip()
+        return report
+    report = _relocated(report, str(work), str(final))
+    report["solved_in"] = str(work)
+    _summary(final, report)
+    shutil.rmtree(work, ignore_errors=True)
+    return report

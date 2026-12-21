@@ -53,7 +53,7 @@ Pitfalls
 - A modal dialog in SolidWorks, or a message box of one of its helper processes (the Simulation solver STAR.exe), holds every API call: the call fails within seconds naming the dialog and its buttons. Answer it with answer_dialog (list_dialogs shows what is open); the held call then finishes.
 - Work no tool covers (a large assembly's mates and errors, components inside sub-assemblies, custom checks): use run_python on this server's connection rather than a separate script. Its COM calls run ~25x faster and its variables persist between calls.
 
-Read the resource solidworks://guide for the full guide: recipes (holes, ribs, threads, patterns, assemblies), 3D printing, reverse-engineering a part from a mesh, and driving Simulation from run_python.
+Read solidworks://guide for modelling recipes, 3D printing, reverse-engineering a part from a mesh, and native Simulation static studies with run_static_study.
 """
 
 mcp = FastMCP("solidworks-mcp", instructions=INSTRUCTIONS)
@@ -1152,6 +1152,51 @@ async def rebuild(top_only: bool = False) -> dict:
     mate that lost a face or edge it used (it rebuilds fine, but holds nothing).
     """
     return await _call(_session.rebuild, top_only)
+
+
+@mcp.tool()
+async def get_simulation_status() -> dict:
+    """Load the installed SOLIDWORKS Simulation add-in if necessary and verify CosmosWorks.
+
+    A connected add-in does not prove solver authorization. No study is created.
+    On pending=true collect the same call with answer_dialog(wait_s=60).
+    """
+    return await _call(_session.get_simulation_status, _allow_pending=True)
+
+
+@mcp.tool()
+async def run_static_study(study_name: str, output_dir: str, material: str, fixed_faces: list, loads: list,
+                           mesh_sizes_mm: list[float], database: str = "", yield_limit_mpa: float | None = None,
+                           tolerance_ratio: float = 0.05, body_materials: dict | None = None) -> dict:
+    """Run linear static SOLIDWORKS Simulation on a copy of the current saved part.
+
+    Give a fresh study_name under output_dir. material is a library name, e.g.
+    '6061-T6 (SS)'. database optionally names a .sldmat. Fixed faces and each
+    load's faces accept '+z', '-y:inner', '#5' from list_faces, [x,y,z] mm
+    or {"face":"+x","point_mm":[40,5,3]}. Use points inside trimmed faces.
+    Example for a 40 x 20 x 10 box, fixed_faces=["-x"], mesh_sizes_mm=[4,2]:
+    loads=[{"faces":["+x"],"point_mm":[40,10,5],"force_n":[0,0,-100],"torque_nm":[1,0,0]}].
+    Each distributed load is a total force and/or moment about its remote
+    point, in part axes. Combine components acting on the same faces.
+    Mesh sizes decrease, tolerance is size * tolerance_ratio. Returns each
+    mesh's peak von Mises (MPa), resultant displacement (mm), minimum yield
+    safety factor (library yield or yield_limit_mpa), PNGs and summary files.
+    On pending=true use answer_dialog(wait_s=60) until held_call_result.
+    Do not repeat. Inspect any solver dialog with list_dialogs.
+    Simulation solves only in the first document it ran in per SolidWorks
+    session, so when this SolidWorks already ran a study (or the commit is
+    low and SolidWorks holds it) the call first restarts SolidWorks (about
+    30 s; refused while another document is unsaved) and reports
+    restarted_solidworks. Put all mesh sizes of a part in one call.
+    A part with several solid bodies (e.g. a frame and a bolted titanium bar)
+    needs body_materials, {list_bodies name: material}; bodies left out get
+    material. Touching bodies are bonded (Simulation's global default), '#k'
+    counts faces over all bodies as list_faces lists them, and each mesh
+    reports per-body peak von Mises and safety factor against that body's yield.
+    """
+    return await _call(_session.run_static_study, study_name, output_dir, material, fixed_faces, loads,
+                       mesh_sizes_mm, database, yield_limit_mpa, tolerance_ratio, body_materials,
+                       _allow_pending=True)
 
 
 @mcp.tool()

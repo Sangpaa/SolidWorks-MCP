@@ -4455,6 +4455,7 @@ class SolidWorksSession:
         "get_bounding_box", "list_faces", "list_edges", "list_bodies", "list_components",
         "measure_distance", "get_assembly_bounding_box", "check_interference",
         "run_python",  # rolls nothing back: a script that fails reports, the agent decides
+        "get_simulation_status", "run_static_study",  # no rollback on the source, studies use a new copy
         "restart_solidworks",  # no part to roll back: SolidWorks itself is replaced
     })
 
@@ -5603,6 +5604,21 @@ class SolidWorksSession:
 
     # --- measurement ----------------------------------------------------------
 
+    def get_simulation_status(self) -> dict:
+        from . import simulation
+
+        self._operation_stage = "Simulation add-in"
+        return simulation.status(self)
+
+    def run_static_study(self, study_name: str, output_dir: str, material: str, fixed_faces: list, loads: list,
+                         mesh_sizes_mm: list[float], database: str = "", yield_limit_mpa: float | None = None,
+                         tolerance_ratio: float = 0.05, body_materials: dict | None = None) -> dict:
+        from . import simulation
+
+        return simulation.run_static_study(self, study_name, output_dir, material, fixed_faces, loads,
+                                           mesh_sizes_mm, database, yield_limit_mpa, tolerance_ratio,
+                                           body_materials)
+
     @_reads_only
     def get_mass_properties(self) -> dict:
         """Volume/mass/area/centre-of-mass plus bounding box, all in SI->mm, forced SI."""
@@ -5669,7 +5685,15 @@ class SolidWorksSession:
         """
         if component is None:
             self._require_model()
-            out = [self._face_entry(i, face) for i, face in enumerate(self._body_faces(self._solid_body()))]
+            if self._model.GetType() == 1 and len(self._part_bodies()) > 1:
+                # Several solid bodies: one index sequence over all of them, as
+                # run_static_study counts '#k'; each entry names its body.
+                out = []
+                for body in self._part_bodies():
+                    for face in self._body_faces(body):
+                        out.append({**self._face_entry(len(out), face), "body": body.Name})
+            else:
+                out = [self._face_entry(i, face) for i, face in enumerate(self._body_faces(self._solid_body()))]
         else:
             comp = self._component_by_name(self._require_assembly(), component)
             out = []

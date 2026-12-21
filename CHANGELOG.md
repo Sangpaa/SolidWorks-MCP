@@ -5,6 +5,29 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (Simulation: multi-body parts)
+- `run_static_study(body_materials={body: material})` solves a part with several solid bodies (bonded by Simulation's global contact) and reports each body's peak von Mises and safety factor against its own yield; `'#k'` and `list_faces` count faces over all bodies.
+- Per-body stresses are read 25 faces per `GetStressForEntities2` call: 262 faces in one call made SolidWorks 2021 SP4 exit (RPC failed) twice.
+
+### Fixed (Simulation: loads lost after the first document)
+- Measured on SOLIDWORKS 2021 SP4: once Simulation has run a study in one
+  document, a static study in any other document of the same SolidWorks
+  session loses its remote loads (STAR.exe "no load applied", RunAnalysis
+  24) or throws while meshing. `run_static_study` now restarts SolidWorks
+  first when this SolidWorks already ran the solver (the source part is
+  reopened as the current part; `restarted_solidworks` in the result), and
+  refuses with the reason while another document is unsaved.
+- Before solving, low commit memory held by SolidWorks is freed by the same
+  restart; low commit held by other programs stops the call before the solver
+  starts ("cannot write temporary file" dialogs appeared at 4-6 GB left).
+- Studies now solve in `%TEMP%\solidworks_mcp_sim` and the finished folder
+  is copied to output_dir (paths in the report and summaries rewritten,
+  `solved_in` names the work folder). With results under a project folder on
+  the Desktop the result database was unavailable in 2 of 4 runs; 0 of 4
+  failed after this change.
+- A server that starts after SolidWorks counts an already loaded Simulation
+  add-in as "solver already used" and restarts SolidWorks first.
+
 ### Added (automatic restart)
 - `scripts/set_pagefile.ps1` (run as administrator, then reboot) sets a fixed
   32-64 GB page file: the memory SolidWorks keeps committed is mostly not in
