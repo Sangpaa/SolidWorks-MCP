@@ -213,9 +213,9 @@ def _face_indices(session, faces, selectors):
 
 
 def _all_faces(session):
-    """Faces of every solid body, in list_faces order (bodies in SolidWorks' order)."""
-    return [binding.wrap(f, session._mod.IFace2)
-            for body in session._part_bodies() for f in session._body_faces(body)]
+    """Faces of every solid body, in list_faces order (bodies sorted by name)."""
+    bodies = session._bodies_by_name() if len(session._part_bodies()) > 1 else session._part_bodies()
+    return [binding.wrap(f, session._mod.IFace2) for body in bodies for f in session._body_faces(body)]
 
 
 def _selections(session, fixed, loads):

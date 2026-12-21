@@ -5,6 +5,11 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed (Simulation: face indices on multi-body parts)
+- `'#k'` and `list_faces` count bodies in name order. SolidWorks listed the
+  two bodies of one part in opposite orders in two SaveAs copies, so a study
+  fixed and loaded faces of the wrong body (the reaction still balanced).
+
 ### Added (Simulation: multi-body parts)
 - `run_static_study(body_materials={body: material})` solves a part with several solid bodies (bonded by Simulation's global contact) and reports each body's peak von Mises and safety factor against its own yield; `'#k'` and `list_faces` count faces over all bodies.
 - Per-body stresses are read 25 faces per `GetStressForEntities2` call: 262 faces in one call made SolidWorks 2021 SP4 exit (RPC failed) twice.

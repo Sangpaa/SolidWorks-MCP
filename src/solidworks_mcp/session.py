@@ -5689,7 +5689,7 @@ class SolidWorksSession:
                 # Several solid bodies: one index sequence over all of them, as
                 # run_static_study counts '#k'; each entry names its body.
                 out = []
-                for body in self._part_bodies():
+                for body in self._bodies_by_name():
                     for face in self._body_faces(body):
                         out.append({**self._face_entry(len(out), face), "body": body.Name})
             else:
@@ -5837,6 +5837,13 @@ class SolidWorksSession:
         """The current part's solid bodies (IBody2), in SolidWorks' order."""
         bodies = binding.wrap(self._model, self._mod.IPartDoc).GetBodies2(SW_BODY_SOLID, False) or ()
         return [binding.wrap(body, self._mod.IBody2) for body in bodies]
+
+    def _bodies_by_name(self) -> list:
+        """The solid bodies sorted by name: the order of multi-body face indices.
+        SolidWorks' own order changed between saves of one part (a copy saved
+        with SaveAs listed its two bodies the other way round), so '#k' must
+        not depend on it."""
+        return sorted(self._part_bodies(), key=lambda body: body.Name)
 
     @_reads_only
     def list_bodies(self) -> dict:

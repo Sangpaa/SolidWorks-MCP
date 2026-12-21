@@ -288,6 +288,8 @@ class TestSession:
     def _solid_body(self):
         return self._part_bodies()[0]
 
+    _bodies_by_name = SolidWorksSession._bodies_by_name
+
     body_names = ("solid",)
 
     def _body_faces(self, body):
@@ -594,3 +596,13 @@ def test_second_study_in_same_solidworks_restarts_first(case, monkeypatch):
     assert calls == [("activate", "source.SLDPRT"), ("restart", False)]
     assert result["ok"] and result["restarted_solidworks"]["reasons"] == ["simulation_used"]
     assert sim._solver_pid[0] == 4243
+
+
+def test_multi_body_face_indices_do_not_follow_solidworks_body_order(case):
+    """SolidWorks listed a part's two bodies in either order after SaveAs; '#k' must not change."""
+    session, _, _ = case
+    session._body_faces = lambda body: [body.Name + str(i) for i in range(2)]
+    session.body_names = ("frame", "bar")
+    first = sim._all_faces(session)
+    session.body_names = ("bar", "frame")
+    assert sim._all_faces(session) == first == ["bar0", "bar1", "frame0", "frame1"]
