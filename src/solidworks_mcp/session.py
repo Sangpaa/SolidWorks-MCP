@@ -4058,11 +4058,8 @@ class SolidWorksSession:
     _CYL_AXIS_TOLERANCE_MM = 1.0
 
     def _cylindrical_face_near(self, body, cx_mm, cy_mm):
-        """Raw dispatch of the CYLINDRICAL face whose bbox-centre (x,y) is nearest
-        (cx,cy) and within tolerance, else None.
-
-        Verifies the surface is actually a cylinder (not a cone/fillet/sphere) and
-        applies a distance floor, mirroring the rigour of _planar_face_by_normal.
+        """Raw dispatch of the cylinder nearest (cx, cy) by its list_faces
+        axis point, within tolerance, else None.
         """
         faces = body.GetFaces()
         if not faces:
@@ -4078,8 +4075,9 @@ class SolidWorksSession:
             box = face.GetBox()
             if not box or len(box) < 6:
                 continue
-            ccx = m_to_mm((box[0] + box[3]) / 2)
-            ccy = m_to_mm((box[1] + box[4]) / 2)
+            # Slots can split a bore into patches whose box centres are off-axis.
+            center = [m_to_mm((box[i] + box[i + 3]) / 2) for i in range(3)]
+            ccx, ccy, _ = self._cylinder_entry(surface, center)["point_mm"]
             d = (ccx - cx_mm) ** 2 + (ccy - cy_mm) ** 2
             if best_d is None or d < best_d:
                 best_d, best = d, face_dispatch
