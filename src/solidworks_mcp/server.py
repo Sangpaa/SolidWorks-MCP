@@ -96,7 +96,19 @@ else:
     _COM_ERROR = ()  # an empty tuple matches no exception
 
 
-async def _call(fn, *args, **kwargs) -> dict:
+def _operation_stage():
+    # A string written by the worker. Never query COM from the server thread.
+    name = getattr(_session, "_operation_stage", None)
+    return {"stage": name} if isinstance(name, str) and name else {}
+
+
+def _pending_result():
+    return {"ok": None, "pending": True, "call_on_hold": True, **_operation_stage(),
+            "next": "Still running. Call answer_dialog(wait_s=60) without a button until held_call_result "
+                    "or an error is returned. Do not repeat the original tool."}
+
+
+async def _call(fn, *args, _allow_pending=False, **kwargs) -> dict:
     """Run a session method on the COM thread and normalise errors to a result dict.
 
     It runs guarded: a call that fails leaves the current part as it was.
@@ -104,7 +116,10 @@ async def _call(fn, *args, **kwargs) -> dict:
     try:
         if _worker is None:
             return fn(*args, **kwargs)
-        result = await _worker.call(lambda: _session.run_guarded(fn, *args, **kwargs))
+        result = await _worker.call(lambda: _session.run_guarded(fn, *args, **kwargs),
+                                    allow_pending=_allow_pending)
+        if result is ComWorker.PENDING:
+            return _pending_result()
     except Exception as exc:  # noqa: BLE001 - never leak a stack trace to the agent
         return await _after_call(_failure(exc), fn)
     return await _after_call(result, fn)
@@ -222,7 +237,8 @@ async def list_dialogs() -> dict:
         return {"ok": False, "error": "SolidWorks MCP only works on Windows."}
     from . import dialogs
     held = _worker.pending is not None and not _worker.pending.done()
-    return {"ok": True, "dialogs": _dialog_rows(dialogs.find(_session.pid)), "call_on_hold": held}
+    return {"ok": True, "dialogs": _dialog_rows(dialogs.find(_session.pid)), "call_on_hold": held,
+            **(_operation_stage() if held else {})}
 
 
 @mcp.tool()
@@ -230,7 +246,9 @@ async def answer_dialog(button: str | None = None, hwnd: int | None = None, wait
     """Press `button` (its caption, e.g. 'OK', 'Close', "Don't Rebuild", '재생성 안 함')
     on a SolidWorks dialog, then wait up to wait_s for the call that was on hold
     and return its result. hwnd (from list_dialogs) picks one of several
-    dialogs. Without button it only waits for the call on hold.
+    dialogs. Without button it only waits for the call on hold. A long wait
+    can return pending=true, ok=null. Keep waiting without a button for
+    held_call_result or an error. Each wait lasts at most 120 seconds.
     """
     if _worker is None:
         return {"ok": False, "error": "SolidWorks MCP only works on Windows."}
@@ -249,9 +267,11 @@ async def answer_dialog(button: str | None = None, hwnd: int | None = None, wait
         return {"ok": True, "pressed": pressed, "call_on_hold": False}
     try:
         result = await _worker.wait(fut, wait_s)
+        if result is ComWorker.PENDING:
+            return {**_pending_result(), "pressed": pressed}
     except Exception as exc:  # noqa: BLE001
         return {**_failure(exc), "pressed": pressed}
-    return {"ok": True, "pressed": pressed, "held_call_result": result}
+    return await _after_call({"ok": True, "pressed": pressed, "held_call_result": result}, answer_dialog)
 
 
 @mcp.tool()
@@ -761,8 +781,14 @@ async def add_sketch(plane: str, start_mm: list, segments: list, name: str | Non
     tangent relation, the rest is dimensioned from the origin: x<i>/y<i> for
     the i-th point given (points_mm lists them; start_mm is 0), r<k> for the
     radius of segment k. Then extrude_sketch / cut_sketch the returned sketch.
+    A large spline can return pending=true, ok=null. Collect the same call
+    with answer_dialog(wait_s=60) until held_call_result or an error arrives.
     """
-    return await _call(_session.add_sketch, plane, start_mm, segments, name)
+    # Hundreds of spline points can take several minutes to dimension in
+    # SolidWorks. Keep short sketches on the normal timeout.
+    points = sum(len(s["spline"]) for s in segments
+                 if isinstance(s, dict) and isinstance(s.get("spline"), (list, tuple)))
+    return await _call(_session.add_sketch, plane, start_mm, segments, name, _allow_pending=points >= 300)
 
 
 @mcp.tool()
@@ -1227,15 +1253,17 @@ async def screenshot(path: str, view: str = "iso", zoom_mm: list | None = None,
 
 
 @mcp.tool()
-async def make_drawing(path: str) -> dict:
+async def make_drawing(path: str, include_dimensions: bool = True) -> dict:
     """Make a 2D drawing of the current part: a PDF, or an editable .slddrw.
 
     Front, top and right views in European (first angle) projection plus an
     isometric view, on an A4 sheet at the scale SolidWorks picks, with the
     model's own dimensions, each shown once: a dimensioned sketch to print or
     send. Save the part first (save_part): the drawing refers to its file.
+    For dense gear sketches, include_dimensions=False skips importing model
+    annotations. If pending=true, collect with answer_dialog(wait_s=60).
     """
-    return await _call(_session.make_drawing, path)
+    return await _call(_session.make_drawing, path, include_dimensions, _allow_pending=True)
 
 
 @mcp.tool()
@@ -1486,6 +1514,8 @@ async def batch(steps: list, stop_on_error: bool = True, detail: str = "last") -
     (default) gives the last step's full result and, for the others, volume
     and bounding box instead of the full mass properties; "all" gives every
     result in full. Check the numbers of every step as you would one by one.
+    A pending_step pauses the batch even with stop_on_error=False. Collect
+    that step with answer_dialog before sending only the steps after it.
     """
     if not isinstance(steps, list) or not steps:
         return {"ok": False, "error": "steps must be a non-empty list of {tool, args}."}
@@ -1505,6 +1535,8 @@ async def batch(steps: list, stop_on_error: bool = True, detail: str = "last") -
                 res = {"ok": False, "error": f"Step {i} ({name}): {exc}"}
         ok = not (isinstance(res, dict) and res.get("ok") is False)
         results.append({"step": i, "tool": name, **(res if isinstance(res, dict) else {"result": res})})
+        if results[-1].get("pending"):
+            break
         if not ok and failed is None:
             failed = i
             if stop_on_error:
@@ -1512,6 +1544,11 @@ async def batch(steps: list, stop_on_error: bool = True, detail: str = "last") -
     if detail != "all":
         results = [r if j == len(results) - 1 else _compact(r) for j, r in enumerate(results)]
     out = {"ok": failed is None, "steps_run": len(results), "steps_total": len(steps), "results": results}
+    if results[-1].get("pending"):
+        out.update(_pending_result(), pending_step=results[-1]["step"])
+        if failed is not None:
+            out.update(ok=False, failed_step=failed, error=results[failed].get("error"))
+        return out
     if failed is not None:
         out["failed_step"] = failed
         out["error"] = results[failed].get("error")

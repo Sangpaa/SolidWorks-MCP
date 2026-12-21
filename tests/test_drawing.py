@@ -46,3 +46,12 @@ def test_a_drawing_needs_the_part_saved(part, tmp_path):
     part.add_box(40, 20, 10)
     with pytest.raises(SolidWorksError, match="Save the part first"):
         part.make_drawing(str(tmp_path / "unsaved.pdf"))
+
+
+def test_drawing_without_model_dimensions(part, tmp_path):
+    part.add_box(40, 20, 10)
+    part.save_part(str(tmp_path / "plain.SLDPRT"))
+    drawing = part.make_drawing(str(tmp_path / "plain.SLDDRW"), include_dimensions=False)
+    assert drawing["bytes"] > 1000 and len(drawing["views"]) == 4
+    assert drawing["dimensions"] == 0
+    assert not any(d["type"] == "drawing" for d in part.list_documents()["documents"])

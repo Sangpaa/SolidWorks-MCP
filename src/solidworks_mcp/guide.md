@@ -273,6 +273,10 @@ stray drag in SolidWorks can change the part.
   (first angle) and an isometric view on A4 with the model's own dimensions,
   each shown once, so a fully dimensioned part gives a complete sketch to
   print or send; `.slddrw` keeps it editable. Save the part first.
+  For a gear with hundreds of spline dimensions, `include_dimensions=False`
+  skips the model annotation import. A long drawing can yield `pending=true`.
+  Collect the original call using `answer_dialog(wait_s=60)`. Check `stage`
+  to see which native drawing operation is running.
 - **Open documents**: `list_documents` lists what SolidWorks has open;
   `activate_document(title)` makes one current again, also a new part that was
   never saved (after `open_part` and `close_part` on another). At most 8

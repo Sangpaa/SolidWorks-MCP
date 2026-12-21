@@ -4416,6 +4416,7 @@ class SolidWorksSession:
         finally:
             self._guard_depth -= 1
             if not self._guard_depth:
+                self._operation_stage = None
                 self._bring_back_previous_active()
                 self._note_memory_growth(getattr(fn, "__name__", "?"), before)
 
@@ -6426,12 +6427,12 @@ class SolidWorksSession:
                 return name
         raise SolidWorksError(f"The part has no standard isometric view among {', '.join(names)}.")
 
-    def make_drawing(self, path: str) -> dict:
+    def make_drawing(self, path: str, include_dimensions: bool = True) -> dict:
         """A 2D drawing of the current part, saved as PDF or as an editable .slddrw.
 
         Front, top and right views in European (first angle) projection plus an
         isometric view, on an A4 sheet at the scale SolidWorks picks, with the
-        model's own dimensions, each shown once. The drawing refers to the part's
+        model's own dimensions if requested. The drawing refers to the part's
         file, so the part must have been saved; unsaved changes show in a PDF
         but not when a saved drawing is opened later.
         """
@@ -6442,22 +6443,29 @@ class SolidWorksSession:
         part_path = self._model.GetPathName()
         if not part_path:
             raise SolidWorksError("Save the part first (save_part): the drawing refers to its file.")
+        self._operation_stage = "make_drawing: NewDocument"
         template = self._sw.GetUserPreferenceStringValue(SW_PREF_DEFAULT_TEMPLATE_DRAWING)
         drawing = binding.wrap(self._sw.NewDocument(template, SW_DWG_PAPER_A4, 0.0, 0.0), self._mod.IModelDoc2)
         if drawing is None:
             raise SolidWorksError(f"SolidWorks could not start a drawing from the template '{template}'.")
         try:
             sheets = binding.wrap(drawing, self._mod.IDrawingDoc)
+            self._operation_stage = "make_drawing: Create1stAngleViews2"
             if not sheets.Create1stAngleViews2(part_path):
                 raise SolidWorksError("SolidWorks could not place the front, top and right views.")
+            self._operation_stage = "make_drawing: CreateDrawViewFromModelView3"
             iso = binding.wrap(sheets.CreateDrawViewFromModelView3(part_path, self._isometric_view_name(),
                                                                    0.24, 0.16, 0.0), self._mod.IView)
             if iso is None:
                 raise SolidWorksError("SolidWorks could not place the isometric view.")
             iso.UseSheetScale = True
             # DuplicateDims True leaves out repeats: each dimension in one view
-            dimensions = sheets.InsertModelAnnotations3(SW_IMPORT_ENTIRE_MODEL, SW_INSERT_DIMENSIONS,
-                                                        True, True, False, False) or ()
+            dimensions = ()
+            if include_dimensions:
+                self._operation_stage = "make_drawing: InsertModelAnnotations3"
+                dimensions = sheets.InsertModelAnnotations3(SW_IMPORT_ENTIRE_MODEL, SW_INSERT_DIMENSIONS,
+                                                            True, True, False, False) or ()
+            self._operation_stage = "make_drawing: read views"
             views = []
             view = binding.wrap(sheets.GetFirstView(), self._mod.IView)  # the sheet itself comes first
             view = binding.wrap(view.GetNextView(), self._mod.IView)
@@ -6466,10 +6474,12 @@ class SolidWorksSession:
                 view = binding.wrap(view.GetNextView(), self._mod.IView)
             scale = binding.wrap(sheets.GetCurrentSheet(), self._mod.ISheet).GetProperties2()[2:4]
             abs_path = os.path.abspath(path)
+            self._operation_stage = "make_drawing: SaveAs3"
             self._write_via_saveas3(abs_path, drawing)
         finally:
             # saved, the drawing is named after the part ('holed_box - Sheet1'),
             # so the title it started with no longer closes it (verified)
+            self._operation_stage = "make_drawing: CloseDoc"
             self._sw.CloseDoc(drawing.GetTitle())
         return {"ok": True, "path": abs_path, "bytes": os.path.getsize(abs_path), "views": views,
                 "dimensions": len(dimensions), "scale": f"{scale[0]:g}:{scale[1]:g}"}

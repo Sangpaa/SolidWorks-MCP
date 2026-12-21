@@ -52,11 +52,13 @@ class ComWorker:
     """Runs submitted callables on one dedicated STA thread, one at a time."""
 
     _STOP = object()
+    PENDING = object()  # the caller must collect this job with answer_dialog
 
     def __init__(self, call_timeout_s: float = DEFAULT_CALL_TIMEOUT_S, pid=None) -> None:
         self._call_timeout_s = call_timeout_s
         self._pid = pid  # () -> SolidWorks' process id, for the dialog watch
         self.pending = None  # a job left running when its call returned early
+        self._collect = None  # a pending result promised to the caller, even once done
         self.pending_dialogs = []
         self._queue: "queue.Queue" = queue.Queue()
         self._ready = threading.Event()
@@ -94,29 +96,39 @@ class ComWorker:
         self._queue.put((fn, fut))
         return fut
 
-    async def call(self, fn):
+    async def call(self, fn, *, allow_pending=False):
         """Submit `fn` to the COM thread and await its result, with a timeout.
 
-        On timeout the COM call is almost always blocked on a modal dialog. We
-        cannot force-abort it, so we raise a clear, actionable error rather than
-        hang forever. The job, if not yet started, is skipped when dequeued.
+        An unusually long job can opt into bounded waits. PENDING promises
+        that the original future will remain available until collected.
+        Modal dialogs and actual tool failures still raise immediately.
         """
-        if self.pending is not None and self.pending.done():
+        if self.pending is not None and self.pending.done() and self.pending is not self._collect:
             self.pending = None  # finished on its own after its call returned
         if self.pending is not None:
+            if self.pending is self._collect and not self.pending_dialogs:
+                raise SolidWorksError("Collect the previous call with answer_dialog(wait_s=60) before starting another.")
             held = dialogs.describe(self.pending_dialogs) if self.pending_dialogs else "no dialog seen"
             raise SolidWorksError(
                 "An earlier call is still on hold in SolidWorks "
                 f"({held}). Answer it with answer_dialog(button), or wait for it with answer_dialog(wait_s=...).")
         fut = self.submit(fn)
-        return await self.wait(fut, self._call_timeout_s)
+        return await self.wait(fut, self._call_timeout_s, allow_pending=allow_pending)
 
-    async def wait(self, fut, timeout_s):
+    async def wait(self, fut, timeout_s, *, allow_pending=False):
         """Await a submitted job. While it runs, watch SolidWorks for a modal
         dialog: a call blocked on one fails within DIALOG_GRACE_S, naming the
         dialog and its buttons, instead of after the whole timeout. The job
         stays pending (`pending`), to finish once the dialog is answered."""
+        # An explicit long wait can outlive the MCP transport (300 s). Return
+        # control in bounded slices without cancelling or resubmitting the job.
+        if self.pending is fut and timeout_s > DEFAULT_CALL_TIMEOUT_S:
+            timeout_s, allow_pending = DEFAULT_CALL_TIMEOUT_S, True
         waiting = asyncio.wrap_future(fut)
+        if allow_pending or fut is self._collect:
+            # Each wait has its own asyncio wrapper. Consume its exception
+            # even after a handoff. The underlying future still re-raises it.
+            waiting.add_done_callback(lambda w: None if w.cancelled() else w.exception())
         loop_time = asyncio.get_running_loop().time
         began, blocked_since = loop_time(), None
         sw_cpu_began = self._sw_cpu()
@@ -125,7 +137,8 @@ class ComWorker:
             done, _ = await asyncio.wait({waiting}, timeout=DIALOG_POLL_S)
             if done:
                 if self.pending is fut:
-                    self.pending = None
+                    self.pending = self._collect = None
+                    self.pending_dialogs = []
                 return waiting.result()
             now = loop_time()
             samples.append(self.where())
@@ -135,6 +148,8 @@ class ComWorker:
                 if now - blocked_since >= DIALOG_GRACE_S:
                     self.pending = fut
                     self.pending_dialogs = blocking
+                    if allow_pending:
+                        self._collect = fut
                     raise SolidWorksError(
                         "SolidWorks is waiting on a dialog, so the call is on hold: "
                         f"{dialogs.describe(blocking)}. Answer it with answer_dialog(button); "
@@ -143,6 +158,9 @@ class ComWorker:
                 blocked_since = None
             if now - began >= timeout_s:
                 self.pending, self.pending_dialogs = fut, []
+                if allow_pending or fut is self._collect:
+                    self._collect = fut
+                    return self.PENDING
                 raise SolidWorksError(self._timeout_message(timeout_s, now - began, sw_cpu_began, samples))
 
     # --- what a call that outlived its timeout is doing -----------------------
