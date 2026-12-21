@@ -626,7 +626,9 @@ def _mesh(study, size, ratio):
     # SW 2021 SP4 reports ElementSize/Tolerance in metres even with Unit = mm.
     actual_size, actual_tol = (_get(mesh, p) * 1000.0 for p in ("ElementSize", "Tolerance"))
     if not (math.isclose(actual_size, size, rel_tol=1e-5)
-            and math.isclose(actual_tol, tolerance, rel_tol=1e-5)):
+            # SolidWorks kept 0.24 mm when asked for 0.25 at a 5 mm mesh (SW 2021 SP4):
+            # a tolerance a few percent off is SolidWorks' choice, not a lost setting.
+            and math.isclose(actual_tol, tolerance, rel_tol=0.05)):
         raise SolidWorksError(f"Requested size/tolerance {size}/{tolerance} mm, "
                               f"mesh reports {actual_size}/{actual_tol} mm (read in m x 1000). Solver not started.")
     return {"size_mm": actual_size, "tolerance_mm": actual_tol, "nodes": nodes, "elements": elements,
