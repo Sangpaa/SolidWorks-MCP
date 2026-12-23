@@ -2078,6 +2078,53 @@ async def read_drawing() -> dict:
     return await _call(_session.read_drawing)
 
 
+@mcp.tool()
+async def lookup_api(query: str, limit: int = 40) -> dict:
+    """Search SolidWorks' API as installed here, for run_python: methods with their arguments, properties,
+    constants.
+
+    query: words that must all occur, 'IFeatureManager Shell' or 'swEndCond'.
+    """
+    return await _call(_session.lookup_api, query, limit)
+
+
+@mcp.tool()
+async def import_dxf_sketch(path: str, plane: str = "front", origin_mm: list | None = None,
+                            layers: list | None = None, name: str = "DxfSketch") -> dict:
+    """Draw the outline of an ASCII .dxf (lines, arcs, circles, polylines) as a sketch, then extrude_sketch or
+    cut_sketch it.
+
+    This is how a 2D drawing becomes a part: one view's outline is extruded, the
+    others are cut from it. layers limits what is read; origin_mm is the DXF point
+    to lay on the part's origin. left_out counts what is not read (text, splines).
+    """
+    return await _call(_session.import_dxf_sketch, path, plane, origin_mm, layers, name)
+
+
+@mcp.tool()
+async def set_document_units(system: str) -> dict:
+    """Show the document in 'mmgs', 'cgs', 'mks' or 'ips' units. The tools keep using mm; sizes do not change."""
+    return await _call(_session.set_document_units, system)
+
+
+@mcp.tool()
+async def export_files(files: list | str, folder: str, file_format: str = "step") -> dict:
+    """Export many saved parts and assemblies in one go.
+
+    files: a list of paths or a pattern ('C:/robot/*.sldprt'); file_format as in
+    export ('step', 'stl', ...). The current document stays current.
+    """
+    return await _call(_session.export_files, files, folder, file_format, _allow_pending=True)
+
+
+@mcp.tool()
+async def run_macro(path: str, module: str, procedure: str = "main") -> dict:
+    """Run a recorded SolidWorks macro (.swp or .dll) the user names. It can do anything in SolidWorks: run only
+    macros the user trusts, and nothing is rolled back.
+    """
+    return await _call(_session.run_macro, path, module, procedure, _allow_pending=True)
+
+
 # Tools that work around a held call or would nest: never inside a batch.
 _NOT_IN_BATCH = frozenset({"batch", "stop_python", "answer_dialog", "list_dialogs"})
 # Echoes of the input and frame details: dropped from all but the last step's result.

@@ -8017,9 +8017,9 @@ class SolidWorksSession:
 # Tool families in modules of their own: functions taking the session first, so
 # they work as its methods. Their READ_ONLY ones neither activate the document
 # nor take a history snapshot.
-from . import assembly_tools, configurations, drawings, shape_tools, sheet_metal  # noqa: E402 - they import nothing from here
+from . import assembly_tools, configurations, drawings, extras, shape_tools, sheet_metal  # noqa: E402 - they import nothing from here
 
-for _family in (configurations, shape_tools, sheet_metal, assembly_tools, drawings):
+for _family in (configurations, shape_tools, sheet_metal, assembly_tools, drawings, extras):
     for _tool in _family.TOOLS:
         setattr(SolidWorksSession, _tool.__name__, _reads_only(_tool) if _tool.__name__ in _family.READ_ONLY else _tool)
     SolidWorksSession._READ_ONLY_TOOLS |= _family.READ_ONLY
