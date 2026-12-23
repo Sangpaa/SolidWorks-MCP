@@ -6,10 +6,13 @@ its sketch behind, which also counted in the bounding box.
 """
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
-from solidworks_mcp.constants import SW_DOC_PART
+from solidworks_mcp import binding
+from solidworks_mcp import session as session_module
+from solidworks_mcp.constants import SW_DOC_PART, SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE
 from solidworks_mcp.errors import SolidWorksError
 from solidworks_mcp.session import SolidWorksSession
 
@@ -113,11 +116,20 @@ class FakeDocument:
 
 
 class FakeSolidWorks:
-    def __init__(self, *titles):
+    def __init__(self, *titles, dimension_input=False):
         self.documents = [FakeDocument(t) for t in titles]
         self.ActiveDoc = self.documents[0]
         self.CommandInProgress = False
         self.activations = []
+        self.toggles = {SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE: dimension_input}
+        self.toggle_writes = []
+
+    def GetUserPreferenceToggle(self, toggle):
+        return self.toggles[toggle]
+
+    def SetUserPreferenceToggle(self, toggle, value):
+        self.toggle_writes.append(value)
+        self.toggles[toggle] = value
 
     def GetDocuments(self):
         return list(self.documents)
@@ -196,6 +208,18 @@ def test_a_document_closed_during_the_call_is_not_brought_back():
     assert session._sw.ActiveDoc.title == "Part1"
 
 
+def test_close_part_without_a_current_document_leaves_the_one_in_front_open():
+    """'Theirs' has no unsaved changes, but the server did not open it."""
+    session = FrontSession()
+    session._model = None
+    session._sw.CloseDoc = session._sw.close
+
+    with pytest.raises(SolidWorksError, match="no current document.*activate_document"):
+        session.run_guarded(session.close_part)
+
+    assert [d.title for d in session._sw.documents] == ["Theirs", "Part1"], "a document was closed"
+
+
 def test_activating_switches_back_once_after_several_steps():
     session = FrontSession()
 
@@ -215,3 +239,148 @@ def test_activate_document_keeps_the_document_it_was_asked_for_in_front():
 
     assert session._sw.ActiveDoc.title == "Part1"
     assert session._sw.activations == ["Part1"]
+
+
+# --- "input dimension value" is off during a call, back afterwards ------------
+
+class DimensionSession(RecordingSession):
+    def __init__(self, dimension_input):
+        super().__init__()
+        self._sw = FakeSolidWorks("Part1", dimension_input=dimension_input)
+
+    def dimension_input(self):
+        return self._sw.toggles[SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE]
+
+
+def test_input_dimension_value_is_off_during_a_call_and_back_on_after_it():
+    session = DimensionSession(dimension_input=True)
+    seen = []
+
+    session.run_guarded(lambda: seen.append(session.dimension_input()))
+
+    assert seen == [False], "a dimension made during the call would wait on the popup"
+    assert session.dimension_input() is True, "the person's own setting must come back"
+
+
+def test_input_dimension_value_left_off_is_never_switched_on():
+    session = DimensionSession(dimension_input=False)
+
+    session.run_guarded(lambda: None)
+
+    assert session.dimension_input() is False
+    assert session._sw.toggle_writes == []
+
+
+def test_input_dimension_value_comes_back_after_a_failed_call():
+    session = DimensionSession(dimension_input=True)
+
+    def fails():
+        raise SolidWorksError("FeatureCut4 failed (None).")
+
+    with pytest.raises(SolidWorksError):
+        session.run_guarded(fails)
+
+    assert session.dimension_input() is True
+
+
+def test_input_dimension_value_is_switched_once_for_nested_calls():
+    session = DimensionSession(dimension_input=True)
+
+    session.run_guarded(lambda: session.run_guarded(lambda: None))
+
+    assert session._sw.toggle_writes == [False, True]
+
+
+def test_a_call_that_attaches_switches_input_dimension_value_off_too(monkeypatch):
+    fake = FakeSolidWorks("Part1", dimension_input=True)
+    monkeypatch.setattr(binding, "connect", lambda: fake)
+    monkeypatch.setattr(binding, "module", lambda: None)
+    session = RecordingSession()
+    session.get_status = lambda: {}
+    seen = []
+
+    def attaches():
+        session._ensure()
+        seen.append(fake.toggles[SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE])
+
+    session.run_guarded(attaches)
+
+    assert seen == [False]
+    assert fake.toggles[SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE] is True
+
+
+def test_connecting_outside_a_call_leaves_input_dimension_value_alone(monkeypatch):
+    fake = FakeSolidWorks("Part1", dimension_input=True)
+    monkeypatch.setattr(binding, "connect", lambda: fake)
+    monkeypatch.setattr(binding, "module", lambda: None)
+    session = SolidWorksSession()
+    session.get_status = lambda: {}
+
+    session.connect()
+
+    assert fake.toggle_writes == []
+
+
+def test_keep_dimension_input_off_switches_it_off_when_attaching_and_leaves_it_off(monkeypatch):
+    """SOLIDWORKS_MCP_KEEP_DIM_INPUT_OFF=1, for several servers on one SolidWorks:
+    the old behaviour, so no server puts the option back while another is in a call."""
+    monkeypatch.setenv(SolidWorksSession.KEEP_DIM_INPUT_OFF, "1")
+    fake = FakeSolidWorks("Part1", dimension_input=True)
+    monkeypatch.setattr(binding, "connect", lambda: fake)
+    monkeypatch.setattr(binding, "module", lambda: None)
+    session = RecordingSession()
+    session.get_status = lambda: {}
+
+    session.connect()
+    assert fake.toggles[SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE] is False, "attaching must switch it off"
+
+    session.run_guarded(lambda: None)
+    assert fake.toggles[SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE] is False, "a call must not put it back on"
+    assert fake.toggle_writes == [False]
+
+
+def test_without_keep_dimension_input_off_a_call_gives_the_option_back(monkeypatch):
+    monkeypatch.delenv(SolidWorksSession.KEEP_DIM_INPUT_OFF, raising=False)
+    fake = FakeSolidWorks("Part1", dimension_input=True)
+    monkeypatch.setattr(binding, "connect", lambda: fake)
+    monkeypatch.setattr(binding, "module", lambda: None)
+    session = RecordingSession()
+    session.get_status = lambda: {}
+
+    session.connect()
+    session.run_guarded(lambda: None)
+
+    assert fake.toggles[SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE] is True
+    assert fake.toggle_writes == [False, True]
+
+
+def test_restarting_gives_the_option_back_first_and_holds_it_in_the_new_solidworks(monkeypatch):
+    """SolidWorks saves its options when it quits: quitting while a call holds
+    this one off would lose the person's setting."""
+    class Quitting(FakeSolidWorks):
+        def ExitApp(self):
+            at_exit.append(self.toggles[SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE])
+
+    at_exit, seen = [], []
+    old, new = Quitting("Part1", dimension_input=True), FakeSolidWorks("Part1", dimension_input=True)
+    monkeypatch.setattr(binding, "connect", lambda: new)
+    monkeypatch.setattr(binding, "module", lambda: None)
+    monkeypatch.setattr(binding, "wrap", lambda obj, cls: obj)
+    monkeypatch.setattr(session_module.procinfo, "image_path", lambda pid: "SLDWORKS.exe")
+    monkeypatch.setattr(session_module.procinfo, "wait_for_exit", lambda pid, limit: True)
+    monkeypatch.setattr(session_module.procinfo, "launch_detached", lambda exe: None)
+    session = RecordingSession()
+    session._sw = old
+    session._mod = SimpleNamespace(IModelDoc2=None)
+    session._open_documents = lambda: []
+    session.get_status = lambda: {}
+
+    def restarts():
+        session.restart_solidworks()
+        seen.append(new.toggles[SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE])
+
+    session.run_guarded(restarts)
+
+    assert at_exit == [True], "SolidWorks quit with the option switched off"
+    assert seen == [False], "the rest of the call would wait on the popup"
+    assert new.toggles[SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE] is True

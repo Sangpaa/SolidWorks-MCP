@@ -14,7 +14,8 @@ it "looks about right".
 
 > **About this repository.** This is an independent continuation of
 > [hjbaard/SolidWorks-MCP](https://github.com/hjbaard/SolidWorks-MCP) (MIT), maintained at
-> [Sangpaa/SolidWorks-MCP](https://github.com/Sangpaa/SolidWorks-MCP). It includes upstream up to 0.21.0 plus its own additions:
+> [Sangpaa/SolidWorks-MCP](https://github.com/Sangpaa/SolidWorks-MCP). It includes upstream up to 0.22.2
+> (2026-12-23; upstream has announced the end of its development) plus its own additions:
 > - `batch` (several calls in one round trip) and `run_python` / `stop_python` (scripts on the
 >   server's own COM connection, stopped when they run away)
 > - faster COM access for large assemblies; `check_interference` that leaves components in place
@@ -244,7 +245,7 @@ uv pip install -e ".[dev]"   # 의존성이 바뀐 경우에만
   `{ok: false, error}` with the cause, never silently wrong geometry.
 - **A typed tool surface.** Modelling goes through typed tools; this fork adds
   `run_python` as an explicit escape hatch for work no tool covers.
-- **Tested against real SolidWorks.** 764 tests; each feature's integration test
+- **Tested against real SolidWorks.** 1003 tests; each feature's integration test
   compares the result with a hand calculation.
 - **Local.** It talks to your running SolidWorks over COM; the server itself
   makes no network calls.
@@ -304,9 +305,10 @@ is in [`src/solidworks_mcp/guide.md`](src/solidworks_mcp/guide.md).
   `run_python`, helper-process dialogs, the large-assembly speed-ups) are
   developed and measured on SOLIDWORKS 2021; other releases are not tested here.
 - **Upstream: SOLIDWORKS 2020 or newer.** Users confirmed all selftest checks on
-  SOLIDWORKS 2020 (SP5), 2025 and 2026, in English, German, French, Italian,
-  Russian and Chinese; 2024 SP5 passed all but the material check, since
-  fixed. The full test suite runs on SOLIDWORKS 2026 (3DEXPERIENCE R2026x).
+  SOLIDWORKS 2020 (SP5), 2024 (SP5), 2025, 2026 and 2027, in English, German,
+  French, Italian, Spanish, Russian and Chinese; 2019 SP3 passed all but the
+  STEP import, fixed in 0.22.1. The full test suite runs on SOLIDWORKS 2027 SP0 (3DEXPERIENCE
+  R2027x), and ran on 2026 up to 0.21.0.
   To check your installation, run this with SolidWorks open:
 
   ```bash
@@ -331,6 +333,13 @@ may still change. See [CHANGELOG.md](CHANGELOG.md).
   performance* (Tools > Options > System Options > Performance) and restart
   SolidWorks. With it on, `make_drawing` slowed from 8 to 16 s over a series
   of calls and then placed 0 dimensions; with it off it stayed at 7 s.
+- **Several servers (or MCP clients) on one SolidWorks, and a call waits two
+  minutes on the "input dimension value" popup** — each tool call switches that
+  SolidWorks-wide option off and puts it back when it ends, so one server can
+  switch it back on while another is in the middle of a call. Start every
+  server with the environment variable `SOLIDWORKS_MCP_KEEP_DIM_INPUT_OFF=1`:
+  the option is then switched off when the server attaches and left off, as up
+  to 0.21.0.
 - **"No running SolidWorks found" / connection fails** — SolidWorks must be
   *running* before you start the server or run a script; it attaches to the active
   instance via `GetActiveObject` and does not launch one.
@@ -344,7 +353,7 @@ may still change. See [CHANGELOG.md](CHANGELOG.md).
 - **A feature returns `{ok: false, error: ...}`** — that is by design: every tool
   fails loud with a readable message rather than silently producing wrong
   geometry. Read the message; it names the likely cause.
-- **The full test suite runs on SOLIDWORKS 2026 (3DEXPERIENCE R2026x).** On other
+- **The full test suite runs on SOLIDWORKS 2027 (3DEXPERIENCE R2027x).** On other
   builds the verified enum values or method signatures may differ — re-run
   `scripts/introspect_api.py` to inspect your installed typelib.
 - **`uvx` fails to download behind a company network** that inspects TLS
@@ -477,7 +486,7 @@ The server speaks MCP over **stdio**.
 | `screenshot(path, view, zoom_mm, show_planes, from_dir)` | PNG/JPG/TIF from a standard view (`iso`, `front`, `top`, …) or any direction, zoomed to fit or onto a region; planes and axes left out unless asked for |
 | `make_drawing(path)` | 2D drawing as PDF or editable `.slddrw`: front, top, right (first angle) and isometric views on A4 with the model's own dimensions, each once |
 | `save_part(path)` / `open_part(path)` | Save to / open a native `.sldprt`; `open_part` also imports STEP, IGES and Parasolid files as a part to build on |
-| `close_part(save)` | Close the current part or assembly; without one, SolidWorks' active document if it is saved |
+| `close_part(save)` | Close the current part or assembly without saving; refuses when there is none |
 | `list_documents` / `activate_document(title)` | The open documents (path, type, unsaved changes) / make one current again, also one never saved |
 
 ### Assembly tools

@@ -182,6 +182,9 @@ All notable changes to this project are documented here. This project follows
   failing every later tool call until the MCP server is reconnected by hand.
 
 ### Merged
+- Upstream hjbaard/SolidWorks-MCP 0.22.0 – 0.22.2 (below). `restart_solidworks`
+  gives the "input dimension value" option back before it quits and switches it
+  off again in the new SolidWorks for the rest of the call.
 - Upstream hjbaard/SolidWorks-MCP 0.16.2 – 0.21.0 (below), with this fork's
   changes kept: read-only tools neither activate their document (upstream)
   nor take the history snapshot (fork); `list_components` keeps `state`,
@@ -316,6 +319,56 @@ All notable changes to this project are documented here. This project follows
 - Measuring tools resolve a lightweight component first instead of failing.
   `list_components` gives a lightweight component no box rather than
   failing the whole listing.
+
+## [0.22.2] — 2026-12-23
+
+### Changed
+- `close_part` without a current document refuses and closes nothing. It used
+  to close SOLIDWORKS' active document when that had no unsaved changes, which
+  could be a person's or another session's. To close a document the server did
+  not open, make it current with `activate_document` first.
+
+### Fixed
+- `open_part` on a STEP or IGES file that holds an assembly could hang on a
+  "New SOLIDWORKS Document" dialog (seen on SOLIDWORKS 2027). Such a file is
+  now loaded with 3D Interconnect off, and refused as before with the tool
+  that does open it. Thanks to @Stef33fr for the report that led here (#40).
+
+## [0.22.1] — 2026-12-22
+
+### Fixed
+- A STEP, IGES or Parasolid part could not be imported on SOLIDWORKS 2019
+  with 3D Interconnect on, its default ("error 1, no reason given"). A
+  refused part import is tried once more with it off; the setting is put
+  back afterwards. Thanks to @JnLData for the cause and the patch (#29).
+- Threads work after an upgrade that left the Thread Profiles location at
+  an older release's folder, now gone, as SOLIDWORKS 2027 does: the library
+  is found in the running release's own folder. The setting itself stays
+  as it was.
+
+## [0.22.0] — 2026-12-06
+
+Tested on SOLIDWORKS 2027 SP0: the full test suite passes there.
+
+### Changed
+- SOLIDWORKS' "input dimension value" option is switched off only while a
+  tool call runs, and put back to what it was when the call ends, also when
+  it failed. It used to be switched off when the server attached and left off
+  for good, so a person working in the same SOLIDWORKS lost their setting. It
+  is a SOLIDWORKS-wide option: a call that attaches (or attaches again after a
+  restart) switches it off too, so no dimension waits on the popup.
+  With several servers on one SOLIDWORKS, one could switch it back on while
+  another is in the middle of a call: set `SOLIDWORKS_MCP_KEEP_DIM_INPUT_OFF=1`
+  to keep the previous behaviour (off when the server attaches, left off).
+
+### Fixed
+- A thread library that is not found names the folder SolidWorks searched,
+  and says when it does not exist: after an upgrade to SOLIDWORKS 2027 the
+  Thread Profiles location still named the 2026 folder, which was gone.
+- `cut_profile_through_plane(..., keep_inside=True)` failed on SOLIDWORKS
+  2027, which refuses a flipped cut through all. It now cuts mid-plane,
+  deeper than the whole part, which keeps the same shape; the cut has a
+  depth a person can see.
 
 ## [0.21.0] — 2026-11-18
 

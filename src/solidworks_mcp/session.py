@@ -16,6 +16,7 @@ import html
 import itertools
 import json
 import math
+import mmap
 import os
 import re
 import shutil
@@ -72,6 +73,7 @@ from .constants import (
     SW_FEATURE_CHAMFER_FLIP,
     SW_FEATURE_SCOPE_ALL_BODIES,
     SW_FILE_LOCATIONS_MATERIALS,
+    SW_FILE_LOCATIONS_THREAD_PROFILES,
     SW_FILLET_OPT_PROPAGATE,
     SW_FILLET_OPT_STRAIGHT_TRANSITION,
     SW_FILLET_OPT_UNIFORM_RADIUS,
@@ -254,6 +256,27 @@ def _reads_only(method):
     return tool
 
 
+def _with_thread_profiles(method):
+    """Run a method that cuts threads with the Thread Profiles location at the
+    running release's folder, when an upgrade left it at an older release's
+    that is gone (2027 kept 2026's). SolidWorks reads the location while it
+    makes the feature, so a full path to the library is not enough. The user's
+    setting is put back afterwards.
+    """
+    @functools.wraps(method)
+    def tool(self, *args, **kwargs):
+        folder = self._ensure().GetUserPreferenceStringValue(SW_FILE_LOCATIONS_THREAD_PROFILES)
+        own = self._thread_folder_of_release(folder, self._sw.RevisionNumber())
+        if own is None:
+            return method(self, *args, **kwargs)
+        self._sw.SetUserPreferenceStringValue(SW_FILE_LOCATIONS_THREAD_PROFILES, own)
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._sw.SetUserPreferenceStringValue(SW_FILE_LOCATIONS_THREAD_PROFILES, folder)
+    return tool
+
+
 class SolidWorksSession:
     """Holds the SolidWorks connection and the current part document."""
 
@@ -269,6 +292,8 @@ class SolidWorksSession:
         self._guard_depth = 0  # inside run_guarded
         self._memory_growth = {}  # tool name -> [calls, bytes SolidWorks' commit grew]
         self._previous_active = None  # title of the document a call took the front from
+        self._dimension_input_held = None  # this call switched "input dimension value" off
+        self._keep_dimension_input_off = False  # SOLIDWORKS_MCP_KEEP_DIM_INPUT_OFF=1, read in connect()
 
     # --- connection -----------------------------------------------------------
 
@@ -277,22 +302,56 @@ class SolidWorksSession:
             self.connect()
         return self._sw
 
+    # Set to 1 to keep "input dimension value" off for good, as up to 0.21.0:
+    # for several servers on one SolidWorks, where one could put it back on
+    # while another is in the middle of a call.
+    KEEP_DIM_INPUT_OFF = "SOLIDWORKS_MCP_KEEP_DIM_INPUT_OFF"
+
     def connect(self) -> dict:
-        """Attach to the running SolidWorks instance and configure it for automation."""
+        """Attach to the running SolidWorks instance."""
         self._sw = binding.connect()
         self._mod = binding.module()
         try:
             self.pid = int(self._sw.GetProcessID())
         except (pythoncom.com_error, TypeError, AttributeError):
             self.pid = None
-        self._configure_for_automation()
+        self._keep_dimension_input_off = os.environ.get(self.KEEP_DIM_INPUT_OFF, "").strip() == "1"
+        if self._keep_dimension_input_off:
+            try:
+                self._sw.SetUserPreferenceToggle(SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE, False)
+            except pythoncom.com_error:
+                pass
+        elif self._guard_depth:
+            # attached inside a tool call: its dimensions need the popup off too
+            self._hold_dimension_input()
         return self.get_status()
 
-    def _configure_for_automation(self) -> None:
-        # Suppress the modal "enter dimension value" popup so an unattended run
-        # cannot deadlock waiting for a click. Best-effort.
+    def _hold_dimension_input(self) -> None:
+        """Switch SolidWorks' "input dimension value" off for the current call.
+
+        With it on, a new dimension opens a modal popup and an unattended call
+        waits for a click. It is a SolidWorks-wide option, so a person or
+        another program working in the same SolidWorks keeps their own value:
+        run_guarded puts it back when the call ends. Once per call; best-effort.
+        """
+        if self._dimension_input_held is not None or self._sw is None or self._keep_dimension_input_off:
+            return
+        self._dimension_input_held = False
         try:
-            self._sw.SetUserPreferenceToggle(SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE, False)
+            if self._sw.GetUserPreferenceToggle(SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE):
+                self._sw.SetUserPreferenceToggle(SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE, False)
+                self._dimension_input_held = True
+        except pythoncom.com_error:
+            pass
+
+    def _release_dimension_input(self) -> None:
+        """Put "input dimension value" back on when this call switched it off.
+        Best-effort: a failure here must not hide what the tool returned."""
+        held, self._dimension_input_held = self._dimension_input_held, None
+        if not held or self._sw is None:
+            return
+        try:
+            self._sw.SetUserPreferenceToggle(SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE, True)
         except pythoncom.com_error:
             pass
 
@@ -538,6 +597,7 @@ class SolidWorksSession:
         self._model = None
         self._memory_growth = {}  # the new SolidWorks starts from nothing
         self._to_wake = []  # views of the old SolidWorks: nothing to switch back on
+        self._release_dimension_input()  # the new SolidWorks reads it back; connect() holds it there again
         try:
             sw.CommandInProgress = False
         except pythoncom.com_error:
@@ -620,14 +680,16 @@ class SolidWorksSession:
     def close_part(self, save: bool = False) -> dict:
         """Close the current document (part or assembly). CloseDoc never prompts.
 
-        Without a current document it closes SolidWorks' active one, but only
-        when that has no unsaved changes: closing never asks, so they would be
-        lost.
+        Without a current document it refuses: SolidWorks' active one may be a
+        person's or another session's.
         """
         if save:
             raise SolidWorksError("Saving on close is not supported yet; use 'save_part', 'save_assembly' or 'export' first.")
         if self._model is None:
-            return self._close_active_document()
+            raise SolidWorksError(
+                "There is no current document, so nothing was closed. To close another open document "
+                "(list_documents), make it current with activate_document first; closing does not save it."
+            )
         title = self._require_model().GetTitle()
         self._sw.CloseDoc(title)
         self._model = None
@@ -699,20 +761,6 @@ class SolidWorksSession:
         for document in self._open_documents():
             if os.path.normcase(document.GetPathName() or "") == target and bool(document.Visible):
                 self._sw.CloseDoc(document.GetTitle())
-
-    def _close_active_document(self) -> dict:
-        active = binding.wrap(self._ensure().ActiveDoc, self._mod.IModelDoc2)
-        if active is None:
-            raise SolidWorksError("No document is open.")
-        title = active.GetTitle()
-        if active.GetSaveFlag():
-            raise SolidWorksError(
-                f"There is no current document, and SolidWorks' active document '{title}' has unsaved "
-                "changes, so it stays open. Save it in SolidWorks, or open it with open_part or "
-                "open_assembly to work on it."
-            )
-        self._sw.CloseDoc(title)
-        return {"ok": True, "closed": title}
 
     def _write_via_saveas3(self, abs_path: str, document=None) -> None:
         """SaveAs3 `document` (the current one by default) to abs_path, silent,
@@ -799,14 +847,22 @@ class SolidWorksSession:
 
         An assembly is imported with 3D Interconnect switched off for the call:
         with it on, the parts arrive wrapped in one sub-assembly, out of reach
-        of list_components and add_mate. The user's setting is restored after.
+        of list_components and add_mate. So is a file that may hold one, asked
+        for as a part: with it on, SOLIDWORKS 2027 opened a modal "New SOLIDWORKS
+        Document" dialog. The user's setting is restored after.
         """
         interconnect = sw.GetUserPreferenceToggle(SW_TOGGLE_3D_INTERCONNECT)
-        if doc_type == SW_DOC_ASSEMBLY:
+        without = doc_type == SW_DOC_ASSEMBLY or self._may_hold_assembly(abs_path)
+        if without:
             sw.SetUserPreferenceToggle(SW_TOGGLE_3D_INTERCONNECT, False)
         before = {d.GetTitle() for d in self._open_documents()}
         try:
             doc, errors = self._load_file(sw, abs_path)
+            if doc is None and interconnect and not without:
+                # SOLIDWORKS 2019 refuses a part import with 3D Interconnect on (error 1)
+                self._close_new_documents(before)
+                sw.SetUserPreferenceToggle(SW_TOGGLE_3D_INTERCONNECT, False)
+                doc, errors = self._load_file(sw, abs_path)
         finally:
             sw.SetUserPreferenceToggle(SW_TOGGLE_3D_INTERCONNECT, interconnect)
         model = binding.wrap(doc, self._mod.IModelDoc2)
@@ -821,6 +877,18 @@ class SolidWorksSession:
                                    f"{name} holds a single part, not an assembly: open it with open_part.")
                                   + self._close_new_documents(before))
         return model
+
+    @staticmethod
+    def _may_hold_assembly(abs_path: str) -> bool:
+        """Whether a STEP file places parts in an assembly. IGES has no such
+        simple mark, so it always may; Parasolid does not use 3D Interconnect."""
+        extension = os.path.splitext(abs_path)[1].lower()
+        if extension in (".igs", ".iges"):
+            return True
+        if extension not in (".step", ".stp") or not os.path.getsize(abs_path):
+            return False
+        with open(abs_path, "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as content:
+            return content.find(b"NEXT_ASSEMBLY_USAGE_OCCURRENCE") >= 0
 
     def _close_new_documents(self, before: set) -> str:
         """Close every document not open before, assemblies first (a part an
@@ -2329,6 +2397,35 @@ class SolidWorksSession:
             break
         raise SolidWorksError(f"The sketch '{name}' starts with no line or arc to loft from.")
 
+    def _use_thread_library(self, data, profile: str) -> str:
+        """Give the thread definition its profile library; returns the .sldlfp path."""
+        data.Type = profile
+        if not data.Type:  # SolidWorks resolves the name to its file, or '' if missing
+            folder = self._sw.GetUserPreferenceStringValue(SW_FILE_LOCATIONS_THREAD_PROFILES)
+            raise SolidWorksError(self._thread_library_missing(profile, folder))
+        return data.Type
+
+    @staticmethod
+    def _thread_folder_of_release(folder: str, revision: str) -> str | None:
+        """The running release's own thread profiles folder, where the setting
+        names an older release's that is gone. Pure, unit-tested."""
+        if not folder or os.path.isdir(folder):
+            return None
+        year = int(revision.split(".")[0]) + 1992  # revision 35 is SOLIDWORKS 2027
+        own = re.sub(r"SOLIDWORKS \d{4}", f"SOLIDWORKS {year}", folder, flags=re.IGNORECASE)
+        return own if os.path.isdir(own) else None
+
+    @staticmethod
+    def _thread_library_missing(profile: str, folder: str) -> str:
+        """Why a thread library was not found, naming the folder SolidWorks
+        searched: after an upgrade it can still be the old release's, which is
+        gone. Pure, unit-tested."""
+        where = "Tools > Options > System Options > File Locations > Thread Profiles"
+        if not folder or not os.path.isdir(folder):
+            return (f"Thread profile library '{profile}' not found: SolidWorks looks in '{folder}', which does not "
+                    f"exist (left from an older release?). Point {where} at this release's Thread Profiles folder.")
+        return (f"Thread profile library '{profile}' not found: '{folder}' has no '{profile}.sldlfp'. Check {where}.")
+
     @staticmethod
     def _rib_material_reversed(start, end, toward) -> bool:
         """Whether InsertRib must reverse its material side to grow toward `toward`.
@@ -2547,6 +2644,7 @@ class SolidWorksSession:
                 found.append((edge_dispatch, m_to_mm(params[6])))
         return found
 
+    @_with_thread_profiles
     def add_thread(self, size: str, x_mm: float, y_mm: float, z_mm: float,
                    length_mm: float, internal: bool = False, name: str = "Thread") -> dict:
         """Cut a real (printable) ISO metric thread with SolidWorks' Thread feature.
@@ -2587,13 +2685,7 @@ class SolidWorksSession:
             raise SolidWorksError("CreateDefinition gave no thread definition (needs SOLIDWORKS 2016 or later).")
         data.InitializeThreadData()
         profile = THREAD_PROFILE_INTERNAL if internal else THREAD_PROFILE_EXTERNAL
-        data.Type = profile
-        library = data.Type  # SolidWorks resolves the name to its .sldlfp file, or '' if missing
-        if not library:
-            raise SolidWorksError(
-                f"Thread profile library '{profile}' not found "
-                "(Tools > Options > File Locations > Thread Profiles)."
-            )
+        library = self._use_thread_library(data, profile)
         # SolidWorks accepts ANY size string and silently cuts garbage for an unknown
         # one, so check it against the library's configurations (one per size).
         sizes = list(self._sw.GetConfigurationNames(library) or ())
@@ -2655,6 +2747,7 @@ class SolidWorksSession:
             return [float(fit)] + [0.0 if through else -1.0] * 11
         return [-1.0, -1.0, -1.0, float(fit)] + [-1.0] * 8  # counterbore/countersink: fit is Value4
 
+    @_with_thread_profiles
     def _coarse_thread_size(self, size: str) -> str:
         """'M3' -> 'M3x0.5': the coarse (largest) pitch the Metric Tap library has."""
         if not re.fullmatch(r"M\d+(?:\.\d+)?", str(size)):
@@ -2664,8 +2757,8 @@ class SolidWorksSession:
         if data is None:
             raise SolidWorksError("CreateDefinition gave no thread definition (needs SOLIDWORKS 2016 or later).")
         data.InitializeThreadData()
-        data.Type = THREAD_PROFILE_INTERNAL
-        sizes = [s for s in (self._sw.GetConfigurationNames(data.Type) or ()) if s.startswith(f"{size}x")]
+        library = self._use_thread_library(data, THREAD_PROFILE_INTERNAL)
+        sizes = [s for s in (self._sw.GetConfigurationNames(library) or ()) if s.startswith(f"{size}x")]
         if not sizes:
             raise SolidWorksError(f"The '{THREAD_PROFILE_INTERNAL}' thread library has no {size} size.")
         return max(sizes, key=lambda s: self._parse_thread_size(s)[1])
@@ -3262,7 +3355,8 @@ class SolidWorksSession:
         centred on the plane. For shapes seen from the side: wedges, windows and
         recesses symmetric about the plane. corner_radii_mm rounds the corners
         as for add_extruded_profile. keep_inside=True cuts away everything
-        OUTSIDE the profile instead (through all): the part becomes what it has
+        OUTSIDE the profile instead (mid-plane, deeper than the whole part:
+        SOLIDWORKS 2027 refuses that cut through all): the part becomes what it has
         in common with the profile seen from that side, so a front view
         extruded and a side view cut this way give a 3D shape. Returns mass
         properties.
@@ -3290,7 +3384,13 @@ class SolidWorksSession:
             model.ClearSelection2(True)
             sk.InsertSketch(True)  # close the sketch, also when a point is rejected
 
-        if depth_mm is None:
+        if keep_inside:
+            # SOLIDWORKS 2027 refuses a flipped cut through all (FeatureCut4 gives None):
+            # a mid-plane cut deeper than the whole part keeps the same inside
+            box = self._bounding_box()
+            reach = 2 * math.dist(box["min_mm"], box["max_mm"]) + 10.0
+            single, t1, t2, d1 = True, SW_END_COND_MID_PLANE, 0, mm_to_m(reach)
+        elif depth_mm is None:
             single, t1, t2, d1 = False, SW_END_COND_THROUGH_ALL, SW_END_COND_THROUGH_ALL, 0.0
         else:
             single, t1, t2, d1 = True, SW_END_COND_MID_PLANE, 0, mm_to_m(depth_mm)
@@ -4390,13 +4490,18 @@ class SolidWorksSession:
         A call that had to bring its document to the front gives it back
         afterwards, also when it failed: a person or another session working in
         SolidWorks keeps the window they were in.
+
+        "Input dimension value" is off while the call runs, so no dimension
+        waits on a popup, and back to what it was afterwards.
         """
         if not self._guard_depth:
             self._previous_active = None
+            self._dimension_input_held = None
         before = procinfo.process_memory(self.pid) if not self._guard_depth else None
         self._guard_depth += 1
         try:
             self._reattach_if_gone()
+            self._hold_dimension_input()
             busy = self._command_in_progress(True)  # first: the snapshot's calls run ~25x faster with it
             snapshot = None
             if getattr(fn, "__name__", None) not in self._READ_ONLY_TOOLS:
@@ -4419,6 +4524,7 @@ class SolidWorksSession:
             if not self._guard_depth:
                 self._operation_stage = None
                 self._bring_back_previous_active()
+                self._release_dimension_input()
                 self._note_memory_growth(getattr(fn, "__name__", "?"), before)
 
     def _note_memory_growth(self, tool, before) -> None:
