@@ -340,9 +340,9 @@ def test_two_body_part_gets_body_materials_and_per_body_safety(case, monkeypatch
     names = iter(["frame", "bar"] * 4)
     fake.component.members.update(SolidBodyCount=2, GetSolidBodyAt=lambda i, error: (
         setattr(error, "value", 0) or Dispatch(SolidBodyName=f"Solid Body ({next(names)})", **fake.body.members)))
-    peaks = iter([[1, 30.0, 2, 37.2], [3, 300.0, 4, 120.0]] * 2)
-    fake.results.members["GetStressForEntities2"] = lambda *a: (setattr(a[-1], "value", 0) or next(peaks))
-    monkeypatch.setattr(sim, "_peak_face", lambda *a: {"faces": []})
+    monkeypatch.setattr(sim, "_dispatch_array", lambda items: list(items))
+    fake.results.members["GetStressForEntities2"] = lambda *a: (setattr(a[-1], "value", 0) or (
+        [3, 300.0, 4, 120.0] if a[-3] == ["bar face"] else [1, 30.0, 2, 37.2]))
     with pytest.raises(SolidWorksError, match="Give body_materials"):
         sim.run_static_study(session, **{**request, "study_name": "Two0"})
     with pytest.raises(SolidWorksError, match="'rod'"):
@@ -408,9 +408,11 @@ def test_full_two_mesh_workflow_and_component_units(case):
         assert args[method][:-2] == prefix and args[method][-1] == unit
         _assert_null_dispatch(args[method][-2])
     assert [a[:-1] for name, a in fake.results.calls if name == "CreatePlot"] == [
-        (2, 9, 3, False), (1, 3, 0, False)] * 2
+        (2, 9, 3, False), (1, 3, 0, False)]
+    assert result["studies"][0]["plots"] == {}, "plots='last' draws the finest mesh only"
+    assert len(result["studies"][1]["plots"]) == 2
+    assert all(Path(p).is_file() for p in result["studies"][1]["plots"].values())
     for row in result["studies"]:
-        assert len(row["plots"]) == 2 and all(Path(p).is_file() for p in row["plots"].values())
         assert row["applied_force_n"] == [0, 0, -100]
         readback = row["selection"]["loads"][0]["readback"]
         assert readback["point_mm"] == [80, 10, 5]
@@ -501,7 +503,7 @@ def test_solver_and_plot_failures_preserve_diagnostic(case, target, method, valu
     session, fake, request = case
     getattr(fake, target).members[method] = value
     with pytest.raises(SolidWorksError, match=match):
-        sim.run_static_study(session, **request)
+        sim.run_static_study(session, **{**request, "plots": "all"})
     path = Path(request["output_dir"]) / request["study_name"] / "summary.json"
     report = json.loads(path.read_text(encoding="utf-8"))
     assert not report["ok"] and "error" in report and not report["studies"]
@@ -789,9 +791,23 @@ def test_second_call_on_an_unchanged_part_reuses_the_analysis_document(case, mon
     assert asked[-1] is False and third["workspace"]["path"] != first["workspace"]["path"]
 
 
-def test_peak_face_names_the_face_holding_the_peak_node(monkeypatch):
-    reads = {("a",): [1, 5.0, 2, 6.0], ("b",): [3, 7.0, 9, 8.0], ("a", "b"): [1, 5.0, 2, 6.0, 3, 7.0, 9, 8.0]}
-    results = Dispatch(GetStressForEntities2=lambda *a: (setattr(a[-1], "value", 0) or reads[tuple(a[-3])]))
+def test_surface_is_read_in_groups_and_the_peak_found_by_halving(monkeypatch):
+    stress = {"a": [1, 5.0, 2, 6.0], "b": [3, 7.0, 9, 8.0], "c": [4, 1.0], "d": [6, 2.0], "sliver": None}
+    calls = []
+
+    def read(*args):
+        calls.append(args[-3])
+        args[-1].value = 7 if "sliver" in args[-3] else 0
+        return None if "sliver" in args[-3] else [v for face in args[-3] for v in stress[face]]
+
+    results = Dispatch(GetStressForEntities2=read)
     monkeypatch.setattr(sim, "_dispatch_array", lambda faces: list(faces))
-    assert sim._peak_face(results, ["a", "b"], [0, 1], 9) == {"node": 9, "faces": ["#1"]}
-    assert sim._peak_face(results, ["a", "b"], [0, 1], 42)["faces"] == []
+    faces = ["a", "b", "c", "sliver", "d"]
+    groups, unread = sim._read_surface(results, faces, ["x", "x", "x", "x", "y"], [{0}])
+    assert unread == ["#3"]
+    assert [(g["faces"], g["body"], g["singular"]) for g in groups] == [
+        ([0], "x", True), ([1, 2, 3], "x", False), ([4], "y", False)]
+    assert sim._peak_face(results, faces, groups, 9) == {"node": 9, "faces": ["#1"]}
+    assert sim._peak_face(results, faces, groups, 42)["faces"] == []
+    with pytest.raises(SolidWorksError, match="left no stress"):
+        sim._loads_arrived(groups, [{"faces": ["+x"], "face_indices": [4]}], 1e9)

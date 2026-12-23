@@ -29,7 +29,7 @@ def test_static_study_two_meshes_and_images(part, tmp_path):
     part.open_part(str(source))
     inputs = dict(
         study_name="Beam", output_dir=str(tmp_path), material="6061-T6 (SS)",
-        fixed_faces=["-x"], mesh_sizes_mm=[4.0, 2.0], yield_limit_mpa=240.0,
+        fixed_faces=["-x"], mesh_sizes_mm=[4.0, 2.0], yield_limit_mpa=240.0, check_reaction="all", plots="all",
         loads=[dict(faces=[{"face": "+x", "point_mm": [80, 10, 5]}],
                     point_mm=[80, 10, 5], force_n=[0, 0, -100], torque_nm=[1.0, 0, 0])])
     result = part.run_guarded(part.run_static_study, **inputs)

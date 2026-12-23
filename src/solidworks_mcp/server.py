@@ -1200,7 +1200,8 @@ async def run_static_study(study_name: str, output_dir: str, material: str, fixe
                            tolerance_ratio: float = 0.05, body_materials: dict | None = None,
                            bolts: list | None = None, contact: str = "bonded",
                            bolt_friction: float | None = None, solver: str = "auto",
-                           mesh_controls: list | None = None, check_reaction: str = "first") -> dict:
+                           mesh_controls: list | None = None, check_reaction: str = "auto",
+                           plots: str = "last") -> dict:
     """Run linear static SOLIDWORKS Simulation on a copy of the current saved part.
 
     Give a fresh study_name under output_dir. material is a library name, e.g.
@@ -1239,14 +1240,18 @@ async def run_static_study(study_name: str, output_dir: str, material: str, fixe
     'ffeplus', 'direct_sparse' or 'intel'. mesh_controls: [{"faces": [...],
     "size_mm": 1.0 or one size per mesh_sizes_mm entry, "ratio": 1.5}] refine
     only near those faces, so a convergence check need not refine the part.
-    check_reaction: 'first' (default; the fixture reaction must balance the
-    loads on the first mesh), 'all' or 'none' (each check costs ~30 s on a
-    130,000-node mesh). The analysis document is kept between calls on the
+    check_reaction: 'auto' (default; the fixture reaction must balance the
+    loads on the first mesh, up to 60,000 nodes), 'first', 'all' or 'none'
+    (a check took 24 s at 130,000 nodes, 529 s at 640,000). Every load's
+    faces must carry stress in any case. Several parts: put them apart in one
+    file with combine_parts and solve them in one study, each with its own
+    fixture and loads; that saves a restart (~100 s) per part. plots: stress and displacement PNGs of the 'last'
+    (finest) mesh, 'all' or 'none'. The analysis document is kept between calls on the
     same unchanged part, so a later call skips the restart (~80 s).
     """
     return await _call(_session.run_static_study, study_name, output_dir, material, fixed_faces, loads,
                        mesh_sizes_mm, database, yield_limit_mpa, tolerance_ratio, body_materials,
-                       bolts, contact, bolt_friction, solver, mesh_controls, check_reaction,
+                       bolts, contact, bolt_friction, solver, mesh_controls, check_reaction, plots,
                        _allow_pending=True)
 
 

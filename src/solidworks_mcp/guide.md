@@ -549,9 +549,18 @@ Measured 2026-12-21 on a 133,000-node bonded study (4 mm mesh), each call's
   runs and the source file is unchanged: no restart, no add-in load (146 s
   -> 61 s for the same study, same results). A copy with the results is
   still saved in each study folder (`analysis_part`).
-- The reaction check costs ~25-30 s (SolidWorks returns every node's
-  reaction). `check_reaction="first"` (default) checks the first mesh only;
-  "none" skips it, "all" checks every mesh.
+- Several parts: `combine_parts` them 100-200 mm apart into one file and solve
+  one study, each body with its own fixture and loads (`mesh_controls` for the
+  small ones). Six parts gave the same stresses as one study each, with one
+  restart instead of five. The ~50 s add-in load is SolidWorks waiting with
+  no CPU use, connected to its licence server; it cannot be hurried here.
+- The reaction check returns nine values for every node: 24 s at 130,000
+  nodes, 529 s at 640,000. `check_reaction="auto"` (default) checks the first
+  mesh up to 60,000 nodes. In any case each load's faces must carry stress.
+- Reading stresses costs per call, not per face: 215 faces in groups of 25
+  took 17 s, one by one 85 s. `plots="none"` saves ~40 s on a big model.
+  With these three the 640,000-node study went from 871 s to 161 s (the
+  latter also reusing the analysis document), same results.
 - Solving took 12-15 s; meshing 4-5 s; plots ~6 s. With contact, the contact
   iterations dominate: use a coarser global mesh with `mesh_controls`.
 

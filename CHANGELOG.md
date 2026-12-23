@@ -11,6 +11,13 @@ All notable changes to this project are documented here. This project follows
 - `find_contact_faces`: the faces of the current part that touch given
   neighbours (coplanar planes, coaxial cylinders), i.e. where to fix and load.
 
+### Changed (Simulation: speed)
+- Stresses are read once, 25 faces a call, for the peak's face, the bodies and
+  the members, not once for each.
+- `check_reaction="auto"` (new default) skips the reaction above 60,000 nodes;
+  a load whose faces carry no stress fails the study.
+- `plots`: 'last' (default, finest mesh), 'all' or 'none'.
+
 ### Tests
 - `-m smoke`: 21 integration tests, one or more per tool family.
 
