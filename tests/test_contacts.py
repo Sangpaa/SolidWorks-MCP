@@ -1,8 +1,9 @@
-"""Unit tests for contacts (which faces touch). No SolidWorks."""
+"""Unit tests for contacts (which faces touch) and simulation's member stress. No SolidWorks."""
 
 import pytest
 
 from solidworks_mcp import contacts
+from solidworks_mcp import simulation as sim
 from solidworks_mcp.errors import SolidWorksError
 
 
@@ -47,3 +48,18 @@ def test_parts_are_checked_before_solidworks(change, match, tmp_path):
     assert contacts.validate_parts([good])[0]["name"] == "a"
     with pytest.raises(SolidWorksError, match=match):
         contacts.validate_parts([{**good, **change}])
+
+
+def test_member_rows_drop_nodes_shared_with_excluded_faces():
+    groups = [{"faces": [0], "body": "a", "singular": True, "nodes": {1: 900.0, 2: 800.0}},
+              {"faces": [1], "body": "a", "singular": False, "nodes": {2: 800.0, 3: 100.0, 4: 50.0}},
+              {"faces": [2], "body": "b", "singular": False, "nodes": {5: 40.0}}]
+    rows = sim._member_rows(groups, {"a": 200.0, "b": 80.0})
+    assert [(r["body"], r["member_max_mpa"], r["member_safety_factor"]) for r in rows] == [("a", 100.0, 2.0), ("b", 40.0, 2.0)]
+    assert rows[0]["peak_node"] == 3 and rows[0]["nodes"] == 2
+
+
+def test_percentile_is_nearest_rank():
+    values = [float(v) for v in range(1, 1001)]
+    assert sim._percentile(values, 0.99) == 990.0 and sim._percentile(values, 0.999) == 999.0
+    assert sim._percentile([7.0], 0.5) == 7.0

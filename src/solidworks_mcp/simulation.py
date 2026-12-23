@@ -15,7 +15,7 @@ from pathlib import Path
 import pythoncom
 from win32com.client import VARIANT
 
-from . import binding
+from . import binding, contacts
 from .constants import SW_DONT_REBUILD_ACTIVE_DOC
 from .errors import SolidWorksError
 
@@ -787,6 +787,31 @@ def _body_stresses(groups, applied, limit):
     return rows
 
 
+def _percentile(ordered, share):
+    """Nearest-rank percentile of an ascending list."""
+    return ordered[min(len(ordered) - 1, max(0, math.ceil(share * len(ordered)) - 1))]
+
+
+def _member_rows(groups, yields):
+    """Per body, the surface stress away from fixtures, loads and joints.
+
+    A node on a singular face is dropped from every group, so an edge shared
+    with a fixture does not count."""
+    dropped = {n for g in groups if g["singular"] for n in g["nodes"]}
+    rows = []
+    for body in dict.fromkeys(g["body"] for g in groups):
+        nodes = {n: v for g in groups if g["body"] == body and not g["singular"]
+                 for n, v in g["nodes"].items() if n not in dropped}
+        if not nodes:
+            continue
+        ordered = sorted(nodes.values())
+        peak = ordered[-1]
+        rows.append({"body": body, "member_max_mpa": peak, "member_safety_factor": yields[body] / peak if peak else None,
+                     "p999_mpa": _percentile(ordered, 0.999), "p99_mpa": _percentile(ordered, 0.99),
+                     "nodes": len(ordered), "peak_node": max(nodes, key=nodes.get)})
+    return rows
+
+
 def _quick(session, work, *args):
     """work(*args) with CommandInProgress set: hundreds of small COM reads run far faster."""
     switch = getattr(session, "_command_in_progress", None)
@@ -796,6 +821,27 @@ def _quick(session, work, *args):
     finally:
         if switch:
             switch(before)
+
+
+def _singular_faces(session, faces, owners, selection):
+    """Index sets whose edges are singular: fixed, each load's, bolted, and
+    faces where bodies of the part touch."""
+    sets = [set(selection["fixed_indices"]), *(set(load["face_indices"]) for load in selection["loads"]),
+            {i for bolt in selection.get("bolts", ()) for i in (bolt["head_index"], bolt["thread_index"])}]
+    if len(set(owners)) > 1:
+        sets.append(set(contacts.own_contacts([contacts.face_record(session, f) for f in faces], owners)))
+    return [s for s in sets if s]
+
+
+def _member_stresses(results, faces, groups, yields):
+    """The members judged apart from singular edges (see _member_rows), each
+    with a face that holds its peak."""
+    rows = _member_rows(groups, yields)
+    regular = [g for g in groups if not g["singular"]]
+    for row in rows:
+        row["peak_face"] = _face_with(results, faces, regular, row["peak_node"])
+    return {"bodies": rows, "excluded_faces": sum(len(g["faces"]) for g in groups if g["singular"]),
+            "basis": "surface nodes not on fixed, loaded, bolted or body-to-body contact faces"}
 
 
 def _node_values(values):
@@ -925,7 +971,8 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
         values["contact"] = "global " + ("default (bonded)" if contact == "bonded" else "no penetration")
     owners = _face_bodies(session)
     try:
-        groups, unread = _quick(session, _read_surface, results, faces, owners, [])
+        singular = _quick(session, _singular_faces, session, faces, owners, selection)
+        groups, unread = _quick(session, _read_surface, results, faces, owners, singular)
         values["stress_peak_face"] = _quick(session, _peak_face, results, faces, groups, values["stress_node"])
         if unread:
             values["unread_faces"] = unread
@@ -948,6 +995,14 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
                       governing_body=governing["body"],
                       fos_method="per body: its yield / its peak nodal von Mises on its faces")
     lap("bolts_and_bodies_s")
+    try:
+        yields = {b: limit if limit is not None else p["yield_pa"] / 1e6 for b, (_, p) in applied_bodies.items()}
+        if len(applied_bodies) == 1:
+            yields = {n: next(iter(yields.values())) for n in owners}
+        values["member_stress"] = _quick(session, _member_stresses, results, faces, groups, yields)
+    except Exception as exc:  # noqa: BLE001 - extra judgement, the study itself is done
+        values["member_stress"] = {"error": str(exc)}
+    lap("member_stress_s")
     plots = _plots(session, results, folder) if plots else {}
     lap("plots_s")
     return {"study": name, "result_folder": str(folder), "material": applied, "solver": solver,

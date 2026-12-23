@@ -574,6 +574,18 @@ and is not a stress to judge the part by. Refine the faces of real stress
 raisers (fillets, holes, notches) with `mesh_controls`, keep the global
 mesh coarse, and judge joints by bolt forces and bearing stress instead.
 
+### Judging the member, not the joint edge
+
+`member_stress` leaves out nodes on fixed, loaded and bolted faces and on
+faces where two bodies touch, and gives per body the peak, the 99.9 % and
+99 % surface stress and a face that holds the peak. Elements next to such a
+face still carry part of the singularity, so look at `peak_face` and at the
+99.9 % value too, and compare designs at one mesh size.
+
+A bolted group: `combine_parts` (parts at their assembly transforms) then
+`find_contact_faces` with the neighbours, then `run_static_study` with the
+faces it names and `body_materials` for every body.
+
 ### Implementation notes
 
 The following observations were made on Simulation 2021 (an education

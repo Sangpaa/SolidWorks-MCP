@@ -1246,7 +1246,9 @@ async def run_static_study(study_name: str, output_dir: str, material: str, fixe
     faces must carry stress in any case. Several parts: put them apart in one
     file with combine_parts and solve them in one study, each with its own
     fixture and loads; that saves a restart (~100 s) per part. plots: stress and displacement PNGs of the 'last'
-    (finest) mesh, 'all' or 'none'. The analysis document is kept between calls on the
+    (finest) mesh, 'all' or 'none'. member_stress gives, per body, the peak, 99.9 % and 99 %
+    surface stress away from fixed, loaded and touching faces, whose edges are
+    singular; compare designs by it, at one mesh size. The analysis document is kept between calls on the
     same unchanged part, so a later call skips the restart (~80 s).
     """
     return await _call(_session.run_static_study, study_name, output_dir, material, fixed_faces, loads,

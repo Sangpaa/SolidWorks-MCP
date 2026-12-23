@@ -341,6 +341,7 @@ def test_two_body_part_gets_body_materials_and_per_body_safety(case, monkeypatch
     fake.component.members.update(SolidBodyCount=2, GetSolidBodyAt=lambda i, error: (
         setattr(error, "value", 0) or Dispatch(SolidBodyName=f"Solid Body ({next(names)})", **fake.body.members)))
     monkeypatch.setattr(sim, "_dispatch_array", lambda items: list(items))
+    monkeypatch.setattr(sim.contacts, "face_record", lambda session, face: None)
     fake.results.members["GetStressForEntities2"] = lambda *a: (setattr(a[-1], "value", 0) or (
         [3, 300.0, 4, 120.0] if a[-3] == ["bar face"] else [1, 30.0, 2, 37.2]))
     with pytest.raises(SolidWorksError, match="Give body_materials"):
