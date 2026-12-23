@@ -4456,6 +4456,7 @@ class SolidWorksSession:
         "get_bounding_box", "list_faces", "list_edges", "list_bodies", "list_components",
         "measure_distance", "get_assembly_bounding_box", "check_interference",
         "run_python",  # rolls nothing back: a script that fails reports, the agent decides
+        "combine_parts", "find_contact_faces",  # a new document of its own / reads neighbours read-only
         "get_simulation_status", "run_static_study",  # no rollback on the source, studies use a new copy
         "restart_solidworks",  # no part to roll back: SolidWorks itself is replaced
     })
@@ -5604,6 +5605,16 @@ class SolidWorksSession:
         return result
 
     # --- measurement ----------------------------------------------------------
+
+    def combine_parts(self, parts: list, save_path: str) -> dict:
+        from . import contacts
+
+        return contacts.combine_parts(self, parts, save_path)
+
+    def find_contact_faces(self, neighbours: list) -> dict:
+        from . import contacts
+
+        return contacts.find_contact_faces(self, neighbours)
 
     def get_simulation_status(self) -> dict:
         from . import simulation

@@ -1165,6 +1165,36 @@ async def get_simulation_status() -> dict:
 
 
 @mcp.tool()
+async def combine_parts(parts: list, save_path: str) -> dict:
+    """Copy several parts, each in its assembly position, into one new multi-body part.
+
+    For a strength study of a bolted group (run_static_study bonds touching
+    bodies). parts: [{"path": ".SLDPRT", "transform": [12 numbers], "name":
+    optional body name, "skip_bodies": optional list of words, bodies whose
+    name contains one are left out}]. transform is the component's Transform2:
+    9 rotation numbers as SolidWorks gives them, then the translation in mm;
+    left out = no move. The new part's coordinates are then the assembly's.
+    Source files are opened read-only and stay unchanged. save_path must be
+    new; the saved part becomes the current one. Returns its bodies.
+    """
+    return await _call(_session.combine_parts, parts, save_path)
+
+
+@mcp.tool()
+async def find_contact_faces(neighbours: list) -> dict:
+    """The current part's faces that touch neighbouring parts: where to fix or load it.
+
+    neighbours: like combine_parts' parts, placed in the current part's
+    coordinates. Planes lying on each other and cylinders with one axis and
+    radius (a bearing seat) count, within 0.05 mm. Returns each face as
+    list_faces does ('#k' = its index) with the parts it touches, and
+    between_own_bodies: faces where bodies of the current part touch.
+    A clearance fit larger than 2 % of the radius is not found.
+    """
+    return await _call(_session.find_contact_faces, neighbours)
+
+
+@mcp.tool()
 async def run_static_study(study_name: str, output_dir: str, material: str, fixed_faces: list, loads: list,
                            mesh_sizes_mm: list[float], database: str = "", yield_limit_mpa: float | None = None,
                            tolerance_ratio: float = 0.05, body_materials: dict | None = None,

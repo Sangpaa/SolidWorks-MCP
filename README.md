@@ -429,6 +429,8 @@ The server speaks MCP over **stdio**.
 | `add_extruded_profile_on_plane(points_mm, plane, depth_mm, reverse, name, corner_radii_mm, draft_deg, merge)` | Extrude a polygon drawn on any plane (3D points on it), merged with the part |
 | `list_bodies()` | The part's solid bodies: name, volume, bounding box |
 | `combine_bodies(operation, main, tools, name)` | Add, subtract or intersect bodies of the part (`add` / `subtract` / `common`) |
+| `combine_parts(parts, save_path)` | Copy the solid bodies of several part files, each at its own transform, into one new multi-body part (for a bonded study of an assembly's group); sources are left as they are |
+| `find_contact_faces(neighbours)` | Which faces of the open part touch the given neighbour parts at their transforms: the faces to hold or load in `run_static_study` |
 | `split_body(plane, name)` | Split the part into two bodies along a plane |
 | `add_extruded_spline(points_mm, depth_mm, name)` | Extrude a smooth closed spline through points (free-form/organic outlines) |
 | `add_hole(diameter_mm, x_mm, y_mm, name)` | Cut a circular through-hole at (x, y) through the depth axis |

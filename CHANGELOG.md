@@ -5,6 +5,12 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (Simulation: assembled groups, member stress)
+- `combine_parts`: copies parts at their assembly transforms into one
+  multi-body part, for a study of a bolted group. Sources stay read-only.
+- `find_contact_faces`: the faces of the current part that touch given
+  neighbours (coplanar planes, coaxial cylinders), i.e. where to fix and load.
+
 ### Tests
 - `-m smoke`: 21 integration tests, one or more per tool family.
 
