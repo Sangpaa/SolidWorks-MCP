@@ -1653,6 +1653,154 @@ async def roll_back(feature: str | None = None, before: bool = False) -> dict:
     return await _call(_session.roll_back, feature, before)
 
 
+@mcp.tool()
+async def add_draft(neutral_face: str, faces: list, angle_deg: float, add_material: bool = False,
+                    name: str = "Draft") -> dict:
+    """Slope faces by angle_deg from a neutral face, where they keep their size (mould and casting draft).
+
+    neutral_face and faces: '+z', '-x', '+z:inner' or '#k' from list_faces. The
+    draft takes material away; add_material=True slopes outwards instead. The
+    direction is checked by the volume.
+    """
+    return await _call(_session.add_draft, neutral_face, faces, angle_deg, add_material, name)
+
+
+@mcp.tool()
+async def add_dome(face: str, height_mm: float, concave: bool = False, elliptical: bool = False, name: str = "Dome") -> dict:
+    """Put a dome of height_mm on a planar face, or with concave=True a hollow into it."""
+    return await _call(_session.add_dome, face, height_mm, concave, elliptical, name)
+
+
+@mcp.tool()
+async def cut_revolved_profile(profile_mm: list, angle_deg: float = 360.0, name: str = "RevolveCut",
+                               corner_radii_mm: float | list | None = None, axis_mm: list | None = None) -> dict:
+    """Turn material away: a groove, an O-ring seat, a relief.
+
+    The profile and axis are given as in add_revolved_profile (points [x, y] on
+    the Front plane, turned about Y or axis_mm). Fails if nothing was cut.
+    """
+    return await _call(_session.cut_revolved_profile, profile_mm, angle_deg, name, corner_radii_mm, axis_mm)
+
+
+@mcp.tool()
+async def add_helix(plane: str, diameter_mm: float, pitch_mm: float, turns: float, center_mm: list | None = None,
+                    start_angle_deg: float = 0.0, clockwise: bool = False, reverse: bool = False,
+                    name: str = "Helix") -> dict:
+    """Draw a helix to sweep along with sweep_along: a spring, a coil, a worm.
+
+    The circle of diameter_mm lies on plane ('front', 'top', 'right' or a plane's
+    name) about center_mm [u, v]. start_mm is where the wire begins.
+    """
+    return await _call(_session.add_helix, plane, diameter_mm, pitch_mm, turns, center_mm, start_angle_deg,
+                       clockwise, reverse, name)
+
+
+@mcp.tool()
+async def sweep_along(path: str, profile: str | None = None, diameter_mm: float | None = None, cut: bool = False,
+                      name: str = "Sweep") -> dict:
+    """Sweep along a sketch or helix, given by name: a round section of diameter_mm, or a closed profile sketch.
+
+    cut=True takes the sweep away. The path may bend no tighter than the section
+    allows. For a round bar through points use add_swept_pipe.
+    """
+    return await _call(_session.sweep_along, path, profile, diameter_mm, cut, name)
+
+
+@mcp.tool()
+async def scale_bodies(factor: float | list, about: str = "origin", bodies: list | None = None, name: str = "Scale") -> dict:
+    """Scale bodies by one factor, or [x, y, z] (mould shrinkage), about the 'origin' or the 'centroid'. Without
+    bodies all are scaled.
+    """
+    return await _call(_session.scale_bodies, factor, about, bodies, name)
+
+
+@mcp.tool()
+async def move_bodies(translate_mm: list | None = None, rotate_deg: list | None = None,
+                      about_mm: list | None = None, copies: int = 0, bodies: list | None = None,
+                      name: str = "MoveBody") -> dict:
+    """Move bodies by translate_mm [x, y, z], or turn them by rotate_deg about one axis through about_mm.
+
+    copies > 0 keeps the originals and repeats the step that many times. Without
+    bodies (list_bodies names) all are moved.
+    """
+    return await _call(_session.move_bodies, translate_mm, rotate_deg, about_mm, copies, bodies, name)
+
+
+@mcp.tool()
+async def delete_bodies(bodies: list, keep: bool = False, name: str = "DeleteBody") -> dict:
+    """Delete solid bodies by name (list_bodies), or with keep=True all but these."""
+    return await _call(_session.delete_bodies, bodies, keep, name)
+
+
+@mcp.tool()
+async def save_body(body: str, path: str) -> dict:
+    """Save one body of a multi-body part as a part file of its own, linked to this one. The current part stays
+    current.
+    """
+    return await _call(_session.save_body, body, path)
+
+
+@mcp.tool()
+async def delete_faces(faces: list, heal: str = "patch", name: str = "DeleteFace") -> dict:
+    """Remove faces and close the solid: takes a hole, boss or fillet off an imported part that has no feature tree.
+
+    faces: '#k' from list_faces, all faces of the detail. heal 'patch' extends the
+    neighbours over the gap, 'fill' lays one new face across it.
+    """
+    return await _call(_session.delete_faces, faces, heal, name)
+
+
+@mcp.tool()
+async def add_cosmetic_thread(edge: int, size: str, length_mm: float | None = None, name: str = "CosmeticThread") -> dict:
+    """Mark a round edge as a thread for drawings ('M6x1'), without cutting it.
+
+    edge: list_edges index. The edge is the tap drill (internal) or the bolt's
+    outside (external). Without length_mm the thread runs through. For a cut
+    thread use add_thread or add_tapped_hole.
+    """
+    return await _call(_session.add_cosmetic_thread, edge, size, length_mm, name)
+
+
+@mcp.tool()
+async def add_coordinate_system(vertex_mm: list, x_edge: int | None = None, y_edge: int | None = None,
+                                flip_x: bool = False, flip_y: bool = False, name: str = "CoordinateSystem") -> dict:
+    """Name a coordinate system at a corner of the part, for exports, CNC or measuring.
+
+    vertex_mm is the corner; x_edge and y_edge (list_edges indexes) give its axes'
+    directions, flip_x / flip_y turn them round. Without edges it stands like the part's.
+    """
+    return await _call(_session.add_coordinate_system, vertex_mm, x_edge, y_edge, flip_x, flip_y, name)
+
+
+@mcp.tool()
+async def section_properties(faces: list) -> dict:
+    """Area, centroid and second moments of area of planar faces in one plane, for hand calculations.
+
+    faces: '+x', '#k', ...; cut the part first to get at an inner section. The
+    moments are about axes through the centroid along the part's x, y, z;
+    principal_mm4 are the smallest and largest in the plane.
+    """
+    return await _call(_session.section_properties, faces)
+
+
+@mcp.tool()
+async def check_geometry() -> dict:
+    """Ask SolidWorks whether the bodies are sound: faulty faces and edges, failing features. Do this after an
+    import or before export.
+    """
+    return await _call(_session.check_geometry)
+
+
+@mcp.tool()
+async def analyze_draft(pull: str = "+z", min_deg: float = 1.0) -> dict:
+    """How far each face slopes against the pull direction of a mould: 90 faces it, 0 is a wall along it, negative
+    faces away.
+
+    needs_draft lists walls under min_deg and faces that turn from one side to the other.
+    """
+    return await _call(_session.analyze_draft, pull, min_deg)
+
+
 # Tools that work around a held call or would nest: never inside a batch.
 _NOT_IN_BATCH = frozenset({"batch", "stop_python", "answer_dialog", "list_dialogs"})
 # Echoes of the input and frame details: dropped from all but the last step's result.

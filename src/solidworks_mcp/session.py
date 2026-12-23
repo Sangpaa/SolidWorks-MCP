@@ -1929,8 +1929,9 @@ class SolidWorksSession:
         return self._finish_feature(revolve, name, **sketch)
 
     def add_revolved_profile(self, profile_mm: list, angle_deg: float = 360.0,
-                             name: str = "Revolve", corner_radii_mm=None, axis_mm=None) -> dict:
-        """Revolve a closed profile on the Front plane about an axis in it.
+                             name: str = "Revolve", corner_radii_mm=None, axis_mm=None, cut: bool = False) -> dict:
+        """Revolve a closed profile on the Front plane about an axis in it; cut=True
+        turns material away instead.
 
         Without axis_mm: profile_mm = [[r, z], ...] in mm, r the distance from
         the revolve axis (the Y axis), z the position along it. With axis_mm =
@@ -1994,12 +1995,13 @@ class SolidWorksSession:
 
         feat_mgr = binding.wrap(model.FeatureManager, self._mod.IFeatureManager)
         revolve = feat_mgr.FeatureRevolve2(
-            True, True, False, False, False, False,
+            True, True, False, cut, False, False,
             SW_END_COND_BLIND, 0, deg_to_rad(angle_deg), 0.0,
             False, False, 0.0, 0.0, 0, 0.0, 0.0, True, True, True,
         )
         if revolve is None:
-            raise SolidWorksError("FeatureRevolve2 failed (None). Is the profile closed and valid?")
+            raise SolidWorksError("FeatureRevolve2 failed (None). Is the profile closed and valid?"
+                                  + (" A cut must also run through the part." if cut else ""))
         return self._finish_feature(revolve, name, **sketch)
 
     @staticmethod
@@ -8010,9 +8012,9 @@ class SolidWorksSession:
 # Tool families in modules of their own: functions taking the session first, so
 # they work as its methods. Their READ_ONLY ones neither activate the document
 # nor take a history snapshot.
-from . import configurations  # noqa: E402 - they import nothing from here
+from . import configurations, shape_tools  # noqa: E402 - they import nothing from here
 
-for _family in (configurations,):
+for _family in (configurations, shape_tools):
     for _tool in _family.TOOLS:
         setattr(SolidWorksSession, _tool.__name__, _reads_only(_tool) if _tool.__name__ in _family.READ_ONLY else _tool)
     SolidWorksSession._READ_ONLY_TOOLS |= _family.READ_ONLY
