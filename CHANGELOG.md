@@ -5,6 +5,13 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed (mate errors on SOLIDWORKS 2021)
+- SW 2021 flags a failing mate with code 51, whether it fights another mate or
+  lost its face, where later versions give 46 or 48. `list_components`,
+  `rebuild` and `check_motion` now tell the two apart by the mate's references.
+- `add_mate` names the mate an over-defining one contradicts there too:
+  AddMate5 reported no error, so only the measured angle was given.
+
 ### Added (Simulation: peak location)
 - `stress_peak_face` per study and `peak_face` per body name the faces that
   hold the peak node, so singular peaks (fixture, load, contact edges) can be

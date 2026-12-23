@@ -85,6 +85,7 @@ from .constants import (
     SW_MARK_MIRROR_FEATURE,
     SW_MARK_MIRROR_PLANE,
     SW_MATE_ALIGN_CLOSEST,
+    SW_MATE_FAILED_2021,
     SW_MOVE_BEFORE,
     SW_OPEN_DOC_READ_ONLY,
     SW_OPEN_DOC_SILENT,
@@ -7022,15 +7023,25 @@ class SolidWorksSession:
         """What is wrong with a mate: the error SolidWorks flags, or a face or
         edge it lost without one (a mate entity left without its reference)."""
         code, warning = mate.GetErrorCode2()
-        if code:
+        if code and code != SW_MATE_FAILED_2021:
             return self._error_entry(code, warning)
         details = binding.wrap(mate.GetSpecificFeature2(), self._mod.IMate2)
-        if details is None or mate.IsSuppressed():  # suppressed, it holds nothing on purpose
+        if not code and (details is None or mate.IsSuppressed()):  # suppressed, it holds nothing on purpose
             return None
-        entities = [binding.wrap(details.MateEntity(i), self._mod.IMateEntity2) for i in range(details.GetMateEntityCount())]
+        entities = [] if details is None else [binding.wrap(details.MateEntity(i), self._mod.IMateEntity2)
+                                               for i in range(details.GetMateEntityCount())]
         if any(entity is None or entity.Reference is None for entity in entities):
-            return {"code": None, "warning": False, "cause": "broken: a face or edge it used is gone"}
+            return {"code": code or None, "warning": bool(warning), "cause": "broken: a face or edge it used is gone"}
+        if code:
+            return {"code": code, "warning": bool(warning),
+                    "cause": "over-defined: it fights another mate, or its faces cannot meet that way"}
         return None
+
+    def _mates_newly_failing(self, mates_before: set, failing_before: set) -> list:
+        """The mates that were there and sound before the last one was added,
+        and fail with it: the ones it fights."""
+        return [m.Name for m in self._mates()
+                if m.Name in mates_before and m.Name not in failing_before and m.GetErrorCode2()[0]]
 
     def _refuse_broken_mates(self) -> None:
         """Stepping a joint while a mate is broken lets the parts it should hold
@@ -7403,6 +7414,7 @@ class SolidWorksSession:
         self._check_mate_faces(key, ((face_a, first, face_1), (face_b, second, face_2)))
         placements = [(comp, self._transform_data(comp)) for comp in (first, second)]
         mates_before = {m.Name for m in self._mates()}
+        failing_before = {m.Name for m in self._mates() if m.GetErrorCode2()[0]}
 
         # Both mate entities go in with selection mark 1 (cracked empirically).
         model.ClearSelection2(True)
@@ -7436,7 +7448,7 @@ class SolidWorksSession:
         if mate is None or (status is not None and int(status) != SW_ADD_MATE_NO_ERROR):
             # An over-defining mate is added all the same, in error, and flags the
             # mates it fights (verified), so name those before it goes again.
-            fought = [m.Name for m in self._mates() if m.Name in mates_before and m.GetErrorCode2()[0]]
+            fought = self._mates_newly_failing(mates_before, failing_before)
             self._undo_mate(asm, mates_before, placements)
             raise SolidWorksError(
                 f"Mate '{key}' between {first.Name2}:{face_a} and {second.Name2}:{face_b} "
@@ -7448,8 +7460,10 @@ class SolidWorksSession:
         asm.EditRebuild()
         problem = self._mate_problem(key, part_1, face_1, part_2, face_2, distance_mm, angle_deg)
         if problem:
+            # SW 2021 reports no error from AddMate5 for an over-defining mate: it shows only here
+            fought = self._mates_newly_failing(mates_before, failing_before)
             self._undo_mate(asm, mates_before, placements)
-            raise SolidWorksError(problem)
+            raise SolidWorksError(problem + (f" It contradicts {', '.join(fought)}." if fought else ""))
         entry = {
             "ok": True,
             "mate": next((m.Name for m in self._mates() if m.Name not in mates_before), None),

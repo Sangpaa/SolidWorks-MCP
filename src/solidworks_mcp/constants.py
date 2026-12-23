@@ -34,6 +34,9 @@ FEATURE_ERRORS = {
     47: "ill-defined",
     48: "broken: a face or edge it used is gone",
 }
+# swSketchErrorExtRefFail: SW 2021 gives this for a mate, instead of 46 or 48, both when it
+# fights another mate and when its face is gone; the mate's references tell which (_mate_trouble)
+SW_MATE_FAILED_2021 = 51
 
 # swFeatureFilletType_e
 SW_FILLET_TYPE_SIMPLE = 0

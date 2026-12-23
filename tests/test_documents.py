@@ -51,7 +51,7 @@ def test_a_component_goes_with_its_mates(assembly, blocks):
 
 def test_a_mate_whose_face_is_gone_says_so(sw, tmp_path):
     """The lower block is rebuilt as a cylinder: the top face the mate held is
-    gone, and list_components says so in words, not only as error 48."""
+    gone, and list_components says so in words, not only as error 48 (51 on SOLIDWORKS 2021)."""
     paths = {}
     for name, size in (("lower", (40, 20, 10)), ("upper", (20, 20, 20))):
         sw.new_part()
@@ -72,7 +72,7 @@ def test_a_mate_whose_face_is_gone_says_so(sw, tmp_path):
         sw.activate_document(title)
         sw.rebuild()
         [entry] = [m for m in sw.list_components()["mates"] if m["name"] == mate]
-        assert entry["error"]["code"] == 48 and "gone" in entry["error"]["cause"], entry
+        assert entry["error"]["code"] in (48, 51) and "gone" in entry["error"]["cause"], entry
     finally:
         sw.activate_document(title)
         sw.close_part()
