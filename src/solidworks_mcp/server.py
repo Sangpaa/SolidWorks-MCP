@@ -1581,6 +1581,78 @@ async def get_assembly_bounding_box() -> dict:
     """Get the bounding box of the whole assembly (min/max/size in mm)."""
     return await _call(_session.get_assembly_bounding_box)
 
+
+@mcp.tool()
+async def get_properties(configuration: str = "") -> dict:
+    """Custom properties of the current document (title block, part number), of the whole file or one configuration."""
+    return await _call(_session.get_properties, configuration)
+
+
+@mcp.tool()
+async def set_properties(properties: dict, configuration: str = "") -> dict:
+    """Write custom properties: {"Material": "6061-T6", "Rev": "B"}; None deletes one.
+
+    Without configuration they belong to the whole file. Title blocks and parts
+    lists read them.
+    """
+    return await _call(_session.set_properties, properties, configuration)
+
+
+@mcp.tool()
+async def list_configurations() -> dict:
+    """The configurations of the current part or assembly, and which is active."""
+    return await _call(_session.list_configurations)
+
+
+@mcp.tool()
+async def activate_configuration(name: str) -> dict:
+    """Switch to another configuration (list_configurations)."""
+    return await _call(_session.activate_configuration, name)
+
+
+@mcp.tool()
+async def add_configuration(name: str, parent: str | None = None, description: str = "",
+                            dimensions: dict | None = None, suppress: list | None = None,
+                            unsuppress: list | None = None, activate: bool = False) -> dict:
+    """Add a configuration that differs from the active one: a longer variant, one without holes.
+
+    dimensions: {"D1@Boss": 60} (mm, degrees for an angle), suppress / unsuppress:
+    feature names; they change in the new configuration only. The one that was
+    active stays active; mass properties are the new one's. A change SolidWorks
+    refuses removes the configuration again.
+    """
+    return await _call(_session.add_configuration, name, parent, description, dimensions, suppress, unsuppress,
+                       activate)
+
+
+@mcp.tool()
+async def delete_configuration(name: str) -> dict:
+    """Delete a configuration that is not the active one."""
+    return await _call(_session.delete_configuration, name)
+
+
+@mcp.tool()
+async def rename_feature(name: str, new_name: str) -> dict:
+    """Give a feature, sketch or plane a name that says what it is; its dimensions follow ('D1@Boss' becomes
+    'D1@Plate').
+    """
+    return await _call(_session.rename_feature, name, new_name)
+
+
+@mcp.tool()
+async def group_features(features: list, folder: str) -> dict:
+    """Put features that follow one another in the tree into a folder."""
+    return await _call(_session.group_features, features, folder)
+
+
+@mcp.tool()
+async def roll_back(feature: str | None = None, before: bool = False) -> dict:
+    """Roll the feature tree back to just after a feature (before=True: just before it), to look or insert there;
+    without feature, to the end again.
+    """
+    return await _call(_session.roll_back, feature, before)
+
+
 # Tools that work around a held call or would nest: never inside a batch.
 _NOT_IN_BATCH = frozenset({"batch", "stop_python", "answer_dialog", "list_dialogs"})
 # Echoes of the input and frame details: dropped from all but the last step's result.
