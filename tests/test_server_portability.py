@@ -12,6 +12,8 @@ import subprocess
 import sys
 import threading
 
+from solidworks_mcp import server
+
 # Runs the real stdio entry point in a child process with pywin32 blocked. The
 # SDK is imported first with the real platform; only the server module sees
 # "linux", so the pose cannot break the SDK's own platform checks.
@@ -45,8 +47,9 @@ _REQUESTS = [
 
 def _declared_tools():
     source = pathlib.Path("src/solidworks_mcp/server.py").read_text(encoding="utf-8")
-    return sorted(node.name for node in ast.parse(source).body
-                  if isinstance(node, ast.AsyncFunctionDef) and node.decorator_list)
+    declared = {node.name for node in ast.parse(source).body
+                if isinstance(node, ast.AsyncFunctionDef) and node.decorator_list}
+    return sorted(declared - server._FAMILY_TOOLS)  # those are described by more_tools instead
 
 
 def _exchange(requests, last_id, timeout=60):

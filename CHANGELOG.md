@@ -23,7 +23,9 @@ All notable changes to this project are documented here. This project follows
   `roll_back`.
 - `lookup_api`, `import_dxf_sketch`, `set_document_units`, `export_files`,
   `run_macro`.
-- `SOLIDWORKS_MCP_LEAVE_OUT` takes whole families of these off the tool list.
+- These 58 are not on the tool list, where each description costs context in
+  every session: `more_tools` names them and describes those asked for, `batch`
+  runs them. `SOLIDWORKS_MCP_LIST` (`all`, or groups) lists them as usual.
 
 ### Changed (drawings)
 - A drawing's window keeps redrawing during a call: with it held still

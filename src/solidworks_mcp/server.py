@@ -8,6 +8,7 @@ rather than getting an opaque stack trace.
 
 import argparse
 import asyncio
+import inspect
 import os
 import sys
 import time
@@ -31,6 +32,7 @@ Conventions
 - Other orientations: add_plane (an offset, or turned about x/y/z) and build on it with add_extruded_profile_on_plane or cut_profile_through_plane.
 - In a part a person drew, their sketches and planes work by name: read_sketch, extrude_sketch, cut_sketch; plane='Plane1' in add_mirror and cut_profile_through_plane.
 - Flowing outlines (an S-bend, a hub running into a beam): add_sketch with lines, tangent arcs and splines, then extrude_sketch / cut_sketch.
+- Not every tool is listed: more_tools describes those for drawings, sheet metal, configurations and properties, more shapes and checks, component patterns, Pack and Go, DXF import and API lookup; run them with batch.
 - Drawings: new_drawing, then point at a view's edges with MODEL coordinates (list_edges of the part) and place text on the SHEET in mm; read_drawing lists problems, save_drawing to .png shows the result.
 - A joint: concentric mate (cylinders by list_faces index, '#5') + coincident + angle mate; the angle mate's dimension turns it (set_dimension, check_motion).
 
@@ -2126,18 +2128,6 @@ async def run_macro(path: str, module: str, procedure: str = "main") -> dict:
     return await _call(_session.run_macro, path, module, procedure, _allow_pending=True)
 
 
-def _leave_out(families: str) -> None:
-    """Take whole families of tools off the list (SOLIDWORKS_MCP_LEAVE_OUT):
-    each tool's description costs the agent context, used or not."""
-    wanted = {f.strip().lower() for f in families.split(",") if f.strip()}
-    unknown = wanted - set(_FAMILIES)
-    if unknown:
-        sys.exit(f"SOLIDWORKS_MCP_LEAVE_OUT: no tool family {sorted(unknown)}; there are {sorted(_FAMILIES)}.")
-    for family in wanted:
-        for name in _FAMILIES[family]:
-            mcp.remove_tool(name)
-
-
 _FAMILIES = {
     "configurations": ("get_properties", "set_properties", "list_configurations", "activate_configuration",
                        "add_configuration", "delete_configuration", "rename_feature", "group_features", "roll_back"),
@@ -2155,7 +2145,45 @@ _FAMILIES = {
                  "read_drawing"),
     "extras": ("lookup_api", "import_dxf_sketch", "set_document_units", "export_files", "run_macro"),
 }
-_leave_out(os.environ.get("SOLIDWORKS_MCP_LEAVE_OUT", ""))
+_FAMILY_TOOLS = frozenset(n for names in _FAMILIES.values() for n in names)
+
+
+def _keep_off_the_list(listed: str) -> None:
+    """Take the families off the tool list, but for those named in
+    SOLIDWORKS_MCP_LIST ('drawings,shapes' or 'all'): a listed tool's
+    description costs the agent context in every session, used or not.
+    more_tools describes them when needed and batch runs them."""
+    wanted = {f.strip().lower() for f in listed.split(",") if f.strip()}
+    unknown = wanted - set(_FAMILIES) - {"all"}
+    if unknown:
+        sys.exit(f"SOLIDWORKS_MCP_LIST: no tool family {sorted(unknown)}; there are {sorted(_FAMILIES)} and 'all'.")
+    for family, names in _FAMILIES.items():
+        if family not in wanted and "all" not in wanted:
+            for name in names:
+                mcp.remove_tool(name)
+
+
+_keep_off_the_list(os.environ.get("SOLIDWORKS_MCP_LIST", ""))
+
+
+def _usage(name: str) -> str:
+    """How to call a tool: its name and arguments, 'add_dome(face: str, ...)'."""
+    signature = inspect.signature(globals()[name]).replace(return_annotation=inspect.Signature.empty)
+    return f"{name}{signature}"
+
+
+@mcp.tool(description="Describe tools that are not on this list; run them with batch: "
+                      '{"tool": "new_drawing", "args": {...}}.\n\n'
+                      "names: a family below, or some of its tools (cheaper).\n"
+                      + "\n".join(f"{family}: {', '.join(names)}" for family, names in _FAMILIES.items()))
+async def more_tools(names: list[str] | str) -> dict:
+    wanted = [n.strip() for n in (names.split(",") if isinstance(names, str) else names)]
+    chosen = list(dict.fromkeys(t for n in wanted for t in _FAMILIES.get(n, (n,))))
+    unknown = [n for n in chosen if n not in _FAMILY_TOOLS]
+    if unknown or not chosen:
+        return {"ok": False, "error": f"No such tools or families: {unknown}. Families: {', '.join(_FAMILIES)}."}
+    return {"ok": True, "run_with": "batch", "tools": {_usage(n): inspect.getdoc(globals()[n]) for n in chosen}}
+
 
 # Tools that work around a held call or would nest: never inside a batch.
 _NOT_IN_BATCH = frozenset({"batch", "stop_python", "answer_dialog", "list_dialogs"})
@@ -2211,7 +2239,7 @@ async def batch(steps: list, stop_on_error: bool = True, detail: str = "last") -
             try:
                 res = await fn(**args)
             except TypeError as exc:  # wrong or missing argument names
-                res = {"ok": False, "error": f"Step {i} ({name}): {exc}"}
+                res = {"ok": False, "error": f"Step {i} ({name}): {exc}. Usage: {_usage(name)}"}
         ok = not (isinstance(res, dict) and res.get("ok") is False)
         results.append({"step": i, "tool": name, **(res if isinstance(res, dict) else {"result": res})})
         if results[-1].get("pending"):
@@ -2262,7 +2290,7 @@ def main() -> None:
 
 _BATCHABLE = frozenset(n for n, f in list(globals().items())
                         if callable(f) and getattr(f, "__module__", None) == __name__
-                        and n in {t.name for t in mcp._tool_manager.list_tools()}) - _NOT_IN_BATCH
+                        and n in {t.name for t in mcp._tool_manager.list_tools()} | _FAMILY_TOOLS) - _NOT_IN_BATCH
 
 if __name__ == "__main__":
     main()

@@ -647,7 +647,7 @@ def test_an_angle_dimension_is_written_in_radians():
 # --- MCP wiring ---------------------------------------------------------------
 
 
-_OFF_COM_TOOLS = {"list_dialogs", "answer_dialog", "stop_python"}  # must answer while the COM thread is busy
+_OFF_COM_TOOLS = {"list_dialogs", "answer_dialog", "stop_python", "more_tools"}  # must answer while the COM thread is busy
 _COMPOSITE_TOOLS = {"batch"}  # runs other tools, not one session method (tests/test_batch.py)
 
 

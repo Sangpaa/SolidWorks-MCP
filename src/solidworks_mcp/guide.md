@@ -58,6 +58,9 @@ short connect-time instructions first; this is the long version.
   end of the history, so a plate drawn over earlier holes closes them, and
   only the volume shows it. `reorder_feature("Plate", before="Hole1")` moves
   it before the first of them, and they cut through it again.
+- **Tools not on the list: `more_tools`.** It describes the tools for drawings,
+  sheet metal, configurations, more shapes, component patterns and file work;
+  ask for the few you need by name and run them with `batch`.
 - **Steps you already know, in one call: `batch`.** Each tool call costs a
   round trip (the agent reads the result and writes the next call), which
   takes longer than most SolidWorks operations. Steps whose arguments do not

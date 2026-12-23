@@ -514,6 +514,15 @@ The server speaks MCP over **stdio**.
 `export` and `screenshot` work on assemblies too. Measuring tools resolve a
 lightweight component before they measure it.
 
+### Tools described on demand
+
+The six groups below are not on the tool list, so their descriptions cost no
+context until they are used. The agent sees their names in `more_tools`, asks it
+for the ones it needs, and runs them with `batch`. To list groups as ordinary
+tools, set `SOLIDWORKS_MCP_LIST` to `all` or a comma-separated list of
+`configurations`, `shapes`, `sheet_metal`, `assembly_extras`, `drawings` and
+`extras`.
+
 ### Properties, configurations and the feature tree
 
 | Tool | Purpose |
@@ -605,16 +614,12 @@ step by step: views, sections, details, tolerances, a parts list.
 | `export_files(files, folder, file_format)` | Export many saved parts and assemblies in one go. |
 | `run_macro(path, module, procedure)` | Run a recorded SolidWorks macro (.swp or .dll) the user names. It can do anything in SolidWorks: run only macros the user trusts, and nothing is rolled back. |
 
-These six families can be left off the tool list, which saves the agent about
-8,000 tokens of descriptions: set `SOLIDWORKS_MCP_LEAVE_OUT` to a comma-separated
-list of `configurations`, `shapes`, `sheet_metal`, `assembly_extras`,
-`drawings` and `extras`.
-
 ### Session tools
 
 | Tool | Purpose |
 |---|---|
 | `batch(steps, stop_on_error, detail)` | Run several tools in one call, in order: `[{"tool": "open_part", "args": {...}}, ...]`. Stops at the first failed step (that step is rolled back, earlier ones stay) and lists the documents still open; intermediate results shortened to volume and bounding box |
+| `more_tools(names)` | Describe tools that are not on the list, by group or name; run them with `batch` |
 | `run_python(code)` | Run Python on the server's own SolidWorks connection, for work no tool covers (a large assembly's mates and errors, components inside sub-assemblies, custom checks). `sw`, `model`, `mod`, `wrap` are predefined. Variables persist between calls. COM runs with CommandInProgress set, about 25x faster than a separate script. Returns the last expression's value and what was printed |
 | `list_dialogs` | The dialogs SolidWorks shows: title, text, buttons, and whether one is modal and holds every call. Works while a call is on hold |
 | `answer_dialog(button, hwnd, wait_s)` | Press a dialog's button by its caption, then return the result of the call it held |

@@ -88,7 +88,7 @@ def test_refuses_unknown_nested_and_dialog_tools_and_bad_arguments(monkeypatch):
 
 def test_every_other_tool_is_batchable():
     tools = {t.name for t in server.mcp._tool_manager.list_tools()}
-    assert server._BATCHABLE == tools - server._NOT_IN_BATCH
+    assert server._BATCHABLE == (tools | server._FAMILY_TOOLS) - server._NOT_IN_BATCH
     assert "batch" in tools
 
 
