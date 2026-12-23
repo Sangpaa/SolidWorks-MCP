@@ -1801,6 +1801,56 @@ async def analyze_draft(pull: str = "+z", min_deg: float = 1.0) -> dict:
     return await _call(_session.analyze_draft, pull, min_deg)
 
 
+@mcp.tool()
+async def add_base_flange(points_mm: list, thickness_mm: float, bend_radius_mm: float | None = None,
+                          width_mm: float | None = None, k_factor: float = 0.5, plane: str = "front",
+                          reverse: bool = False, name: str = "BaseFlange") -> dict:
+    """Start a sheet-metal part: a plate, or a bent line extruded to width_mm.
+
+    A closed outline (points [u, v] on plane) is a flat plate. With width_mm the
+    points are an open line, bent with bend_radius_mm (default the thickness) at
+    its corners. k_factor places the neutral line, which sets the flat length.
+    """
+    return await _call(_session.add_base_flange, points_mm, thickness_mm, bend_radius_mm, width_mm, k_factor, plane,
+                       reverse, name)
+
+
+@mcp.tool()
+async def add_edge_flange(edge: int, length_mm: float, angle_deg: float = 90.0, bend_radius_mm: float | None = None,
+                          flip: bool = False, name: str = "EdgeFlange") -> dict:
+    """Bend a flange up along a straight edge of the sheet.
+
+    edge: list_edges index, on the large face; length_mm is added beyond the
+    sheet's edge line, angle_deg 90 stands square, flip bends to the other side.
+    """
+    return await _call(_session.add_edge_flange, edge, length_mm, angle_deg, bend_radius_mm, flip, name)
+
+
+@mcp.tool()
+async def add_sketched_bend(sketch: str, angle_deg: float = 90.0, bend_radius_mm: float | None = None,
+                            reverse: bool = False, face: str = "+z", name: str = "SketchedBend") -> dict:
+    """Bend the sheet along a line drawn on one of its flat faces.
+
+    sketch: a line across the face, drawn with add_sketch on the face's plane;
+    face ('+z' or '#k') is that face. reverse bends the other way.
+    """
+    return await _call(_session.add_sketched_bend, sketch, angle_deg, bend_radius_mm, reverse, face, name)
+
+
+@mcp.tool()
+async def flatten_sheet(flat: bool = True) -> dict:
+    """Unfold the sheet-metal part and measure the flat blank; flat=False folds it again."""
+    return await _call(_session.flatten_sheet, flat)
+
+
+@mcp.tool()
+async def export_flat_pattern(path: str, bend_lines: bool = True) -> dict:
+    """Write the flat pattern as .dxf or .dwg, 1:1, for laser cutting, with its bend lines unless bend_lines=False.
+    Save the part first.
+    """
+    return await _call(_session.export_flat_pattern, path, bend_lines)
+
+
 # Tools that work around a held call or would nest: never inside a batch.
 _NOT_IN_BATCH = frozenset({"batch", "stop_python", "answer_dialog", "list_dialogs"})
 # Echoes of the input and frame details: dropped from all but the last step's result.
