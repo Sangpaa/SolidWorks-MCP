@@ -47,4 +47,5 @@ solidworks_mcp = ["guide.md", "material_ids.json"]  # the guide resource; Englis
 testpaths = ["tests"]
 markers = [
     "solidworks: integration test that needs a running SolidWorks instance",
+    "smoke: one integration test per tool family (listed in tests/conftest.py), for everyday changes",
 ]

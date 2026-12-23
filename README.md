@@ -220,7 +220,8 @@ uv pip install -e ".[dev]"   # 의존성이 바뀐 경우에만
 ```
 
 - 테스트: `.\.venv\Scripts\python.exe -m pytest -m "not solidworks"` (SolidWorks 없이 빠른 단위 테스트),
-  SolidWorks를 켠 상태에서는 `-m pytest` 전체.
+  평소 수정 뒤에는 `-m pytest -m smoke` (SolidWorks 필요, 기능별 대표 시험)와 고친 기능의 시험 파일만.
+  전체 `-m pytest`는 SolidWorks를 약 50분 차지하므로 배포 전이나 모든 도구에 닿는 수정 때만.
 - 변경은 브랜치를 만들어 PR로 올리고, 병합 후 브랜치는 삭제합니다.
 
 ---
@@ -393,6 +394,7 @@ verified enum values — run it if SolidWorks is upgraded and signatures change.
 ```powershell
 .\.venv\Scripts\python.exe -m pytest                 # all tests
 .\.venv\Scripts\python.exe -m pytest -m "not solidworks"   # fast unit layer, no SolidWorks
+.\.venv\Scripts\python.exe -m pytest -m smoke           # one SolidWorks test per tool family
 ```
 
 Two layers: **pure unit tests** (units, selector/direction parsing, polygon

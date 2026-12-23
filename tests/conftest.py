@@ -6,12 +6,45 @@ Two layers of tests live under tests/:
   which connects to a running SolidWorks and SKIPS the whole suite if it can't.
 
 Run only the fast layer with:  pytest -m "not solidworks"
+For an everyday change:        pytest -m smoke   (SMOKE below), plus the test
+file of what changed. The whole suite holds SolidWorks for about 50 minutes:
+keep it for a release or a change that reaches every tool.
 """
 
 import pytest
 
 from solidworks_mcp.errors import SolidWorksError
 from solidworks_mcp.session import SolidWorksSession
+
+# One test per tool family
+SMOKE = {
+    "test_active_document.py::test_a_tool_that_writes_gives_the_front_back",
+    "test_assembly.py::test_distance_mate_moves_the_component",
+    "test_assembly.py::test_overlap_is_reported_with_its_volume",
+    "test_assembly.py::test_save_and_open_assembly_round_trip",
+    "test_bodies.py::test_split_body_along_a_plane",
+    "test_documents.py::test_a_mate_whose_face_is_gone_says_so",
+    "test_drawing.py::test_a_drawing_shows_every_model_dimension_once",
+    "test_equations.py::test_a_list_of_equations_goes_in_at_once",
+    "test_features.py::test_a_screenshot_shows_the_part",
+    "test_features.py::test_fillet_one_axis",
+    "test_features.py::test_hole_on_x_face",
+    "test_features.py::test_loft_two_squares",
+    "test_features.py::test_revolve_ring",
+    "test_features.py::test_save_open_roundtrip",
+    "test_features.py::test_set_dimension",
+    "test_guard.py::test_a_failed_tool_call_through_the_server_leaves_the_part_as_it_was",
+    "test_history.py::test_delete_feature_takes_its_sketch_along",
+    "test_import.py::test_an_imported_part_can_be_built_on",
+    "test_joints.py::test_a_refused_mate_leaves_the_assembly_as_it_was",
+    "test_joints.py::test_check_motion_steps_the_knee_and_finds_the_clash",
+}
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if f"{item.path.name}::{item.name.split('[')[0]}" in SMOKE:
+            item.add_marker(pytest.mark.smoke)
 
 
 @pytest.fixture(scope="session")

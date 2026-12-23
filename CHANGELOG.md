@@ -5,6 +5,9 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Tests
+- `-m smoke`: 21 integration tests, one or more per tool family.
+
 ### Fixed (mate errors on SOLIDWORKS 2021)
 - SW 2021 flags a failing mate with code 51, whether it fights another mate or
   lost its face, where later versions give 46 or 48. `list_components`,
