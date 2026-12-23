@@ -7,6 +7,8 @@ by hand. Volumes are in mm^3.
 
 import math
 import re
+import struct
+import zlib
 
 import pytest
 
@@ -880,14 +882,47 @@ def test_screenshot_looks_from_the_chosen_side(part, tmp_path, view):
     assert facing == pytest.approx([0, 0, 1], abs=1e-3), f"the '{view}' screenshot looks from another side"
 
 
+def png_pixels(path):
+    """(width, height, pixel(x, y)) of an 8-bit, non-interlaced PNG, without an image library."""
+    data, at, packed = path.read_bytes(), 8, b""
+    while at < len(data):
+        size, kind = struct.unpack(">I4s", data[at:at + 8])
+        body = data[at + 8:at + 8 + size]
+        if kind == b"IHDR":
+            width, height, depth, colour, _, _, interlaced = struct.unpack(">IIBBBBB", body)
+            assert depth == 8 and not interlaced, "a PNG this reader does not know"
+            step = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour]
+        elif kind == b"IDAT":
+            packed += body
+        at += size + 12
+    raw, stride, rows, above = zlib.decompress(packed), width * step, [], bytes(width * step)
+    for y in range(height):
+        kind, row = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride if kind else 0):
+            left, up = row[i - step] if i >= step else 0, above[i]
+            corner = above[i - step] if i >= step else 0
+            if kind == 4:
+                guess = left + up - corner
+                add = min((abs(guess - left), 0, left), (abs(guess - up), 1, up), (abs(guess - corner), 2, corner))[2]
+            else:
+                add = {1: left, 2: up, 3: (left + up) // 2}[kind]
+            row[i] = (row[i] + add) & 255
+        rows.append(bytes(row))
+        above = row
+    return width, height, lambda x, y: rows[y][x * step:(x + 1) * step]
+
+
 def test_a_screenshot_shows_the_part(part, tmp_path):
     """The view was stilled again for the write: SOLIDWORKS 2024 saved a blank
-    picture, all white, 1.2 kB, while the tool reported success. A picture
-    with the part on it holds tens of kB."""
+    picture, all white, while the tool reported success. The part fills the
+    middle, the corner is background; the file size does not tell (a plain
+    face seen from the front packs into 7 kB)."""
     part.add_box(40, 20, 10)
     for view in ("iso", "front"):
-        shot = part.screenshot(str(tmp_path / f"{view}.png"), view=view)
-        assert shot["bytes"] > 10_000, f"the '{view}' screenshot is blank ({shot['bytes']} bytes)"
+        path = tmp_path / f"{view}.png"
+        part.screenshot(str(path), view=view)
+        width, height, pixel = png_pixels(path)
+        assert pixel(width // 2, height // 2) != pixel(2, 2), f"the '{view}' screenshot is blank"
 
 
 def test_screenshot_looks_from_any_direction(part, tmp_path):

@@ -11,6 +11,8 @@ All notable changes to this project are documented here. This project follows
   `rebuild` and `check_motion` now tell the two apart by the mate's references.
 - `add_mate` names the mate an over-defining one contradicts there too:
   AddMate5 reported no error, so only the measured angle was given.
+- Tests: mate names in any SolidWorks language, server replies read as UTF-8,
+  a blank screenshot judged by its pixels instead of the file size.
 
 ### Added (Simulation: peak location)
 - `stress_peak_face` per study and `peak_face` per body name the faces that
