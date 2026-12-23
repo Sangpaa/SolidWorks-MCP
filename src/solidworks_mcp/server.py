@@ -30,6 +30,7 @@ Conventions
 - Other orientations: add_plane (an offset, or turned about x/y/z) and build on it with add_extruded_profile_on_plane or cut_profile_through_plane.
 - In a part a person drew, their sketches and planes work by name: read_sketch, extrude_sketch, cut_sketch; plane='Plane1' in add_mirror and cut_profile_through_plane.
 - Flowing outlines (an S-bend, a hub running into a beam): add_sketch with lines, tangent arcs and splines, then extrude_sketch / cut_sketch.
+- Drawings: new_drawing, then point at a view's edges with MODEL coordinates (list_edges of the part) and place text on the SHEET in mm; read_drawing lists problems, save_drawing to .png shows the result.
 - A joint: concentric mate (cylinders by list_faces index, '#5') + coincident + angle mate; the angle mate's dimension turns it (set_dimension, check_motion).
 
 Design intent
@@ -1905,6 +1906,176 @@ async def pack_and_go(folder: str, prefix: str = "", suffix: str = "", drawings:
     the files come along unless drawings=False. Save everything first.
     """
     return await _call(_session.pack_and_go, folder, prefix, suffix, drawings, _allow_pending=True)
+
+
+@mcp.tool()
+async def new_drawing(model_path: str | None = None, sheet: str = "A3", scale: str | None = None,
+                      projection: str = "first", views: bool = True, sheet_format: str | None = None) -> dict:
+    """Start a drawing of the current (or a saved) model; it becomes the current document.
+
+    Front, top, side and isometric views at the largest standard scale that fits
+    the sheet ('A4'..'A0'), in 'first' (Europe, Korea) or 'third' angle projection,
+    with SolidWorks' ISO border and title block if installed. views=False leaves
+    the sheet empty. The view names returned are what the other drawing tools
+    take. Points on a view are MODEL points [x, y, z] in mm (list_edges); at_mm is
+    a place on the SHEET [x, y] in mm from its lower left. For a quick dimensioned
+    print use make_drawing.
+    """
+    return await _call(_session.new_drawing, model_path, sheet, scale, projection, views, sheet_format,
+                       _allow_pending=True)
+
+
+@mcp.tool()
+async def open_drawing(path: str) -> dict:
+    """Open a .slddrw; it becomes the current document (read_drawing shows it)."""
+    return await _call(_session.open_drawing, path, _allow_pending=True)
+
+
+@mcp.tool()
+async def save_drawing(path: str) -> dict:
+    """Save the drawing as .slddrw, or export .pdf, .dwg, .dxf or a .png to look at. Look at the picture before
+    calling a drawing done.
+    """
+    return await _call(_session.save_drawing, path, _allow_pending=True)
+
+
+@mcp.tool()
+async def add_drawing_sheet(name: str, sheet: str = "A3", scale: str = "1:1") -> dict:
+    """Add a sheet to the drawing and turn to it."""
+    return await _call(_session.add_drawing_sheet, name, sheet, scale)
+
+
+@mcp.tool()
+async def activate_sheet(name: str) -> dict:
+    """Turn to another sheet of the drawing; the drawing tools work on the current one."""
+    return await _call(_session.activate_sheet, name)
+
+
+@mcp.tool()
+async def add_drawing_view(view: str, at_mm: list, model_path: str | None = None, scale: str | None = None,
+                           configuration: str | None = None) -> dict:
+    """Place a view at at_mm on the sheet.
+
+    view: 'front', 'back', 'left', 'right', 'top', 'bottom', 'isometric',
+    'trimetric', 'dimetric', or 'projected:<view name>' to unfold a view towards
+    at_mm. Without model_path the model of the first view is shown. scale '1:2'
+    sets the view apart from the sheet's scale.
+    """
+    return await _call(_session.add_drawing_view, view, at_mm, model_path, scale, configuration)
+
+
+@mcp.tool()
+async def add_section_view(view: str, line_mm: list, at_mm: list, label: str | None = None, flip: bool = False) -> dict:
+    """Cut a view along a line and show the section at at_mm.
+
+    line_mm: two model points, [[x, y, z], [x, y, z]], beyond the part on both
+    sides. The label defaults to the next free letter; flip looks the other way.
+    """
+    return await _call(_session.add_section_view, view, line_mm, at_mm, label, flip)
+
+
+@mcp.tool()
+async def add_detail_view(view: str, center_mm: list, radius_mm: float, at_mm: list, scale: str = "2:1",
+                          label: str | None = None) -> dict:
+    """Show the round piece of a view about a model point, enlarged ('4:1'), at at_mm."""
+    return await _call(_session.add_detail_view, view, center_mm, radius_mm, at_mm, scale, label)
+
+
+@mcp.tool()
+async def import_model_dimensions(view: str | None = None) -> dict:
+    """Bring the model's own dimensions into the views, each once, and space them out."""
+    return await _call(_session.import_model_dimensions, view, _allow_pending=True)
+
+
+@mcp.tool()
+async def arrange_dimensions(view: str | None = None) -> dict:
+    """Space the dimensions of a view, or of all views, evenly round it."""
+    return await _call(_session.arrange_dimensions, view)
+
+
+@mcp.tool()
+async def add_drawing_dimension(view: str, points_mm: list, at_mm: list, direction: str = "auto") -> dict:
+    """Dimension one edge of a view, or the distance between two.
+
+    points_mm: one or two model points, each on an edge and away from its ends:
+    one gives the length or diameter, two the distance. direction: 'auto',
+    'horizontal', 'vertical', 'diameter' or 'radius'. at_mm is where the text goes.
+    """
+    return await _call(_session.add_drawing_dimension, view, points_mm, at_mm, direction)
+
+
+@mcp.tool()
+async def set_dimension_tolerance(name: str, kind: str, upper_mm: float = 0.0, lower_mm: float = 0.0,
+                                  hole_fit: str = "", shaft_fit: str = "") -> dict:
+    """Tolerance a dimension of the part or drawing: 'symmetric' (upper_mm), 'bilateral', 'limit', 'fit' (hole_fit
+    'H7', shaft_fit 'g6'), 'basic', 'min', 'max' or 'none'.
+
+    name as list_dimensions or read_drawing gives it. upper_mm and lower_mm are
+    signed offsets, in degrees for an angle. A tolerance on the part's dimension
+    follows into its drawings.
+    """
+    return await _call(_session.set_dimension_tolerance, name, kind, upper_mm, lower_mm, hole_fit, shaft_fit)
+
+
+@mcp.tool()
+async def add_drawing_note(text: str, at_mm: list, view: str | None = None, points_to_mm: list | None = None) -> dict:
+    """Write a note at at_mm; with view and points_to_mm (a model point on an edge) it gets a leader.
+
+    Chinese, Japanese and Korean text can break SolidWorks 2021's PDF export:
+    save_drawing warns then.
+    """
+    return await _call(_session.add_drawing_note, text, at_mm, view, points_to_mm)
+
+
+@mcp.tool()
+async def add_datum(label: str, view: str, edge_mm: list, at_mm: list) -> dict:
+    """Mark an edge of a view as a datum ('A') for feature control frames."""
+    return await _call(_session.add_datum, label, view, edge_mm, at_mm)
+
+
+@mcp.tool()
+async def add_geometric_tolerance(control: str, tolerance_mm: float, view: str, edge_mm: list, at_mm: list,
+                                  datums: list | None = None, diameter: bool = False, material: str | None = None) -> dict:
+    """Point a feature control frame (ISO 1101) at an edge of a view.
+
+    control: straightness, flatness, circularity, cylindricity, line_profile,
+    surface_profile, angularity, perpendicularity, parallelism, position,
+    concentricity, symmetry, circular_runout, total_runout. diameter=True for a
+    round zone (hole positions); material 'maximum' or 'least' adds the modifier.
+    Form controls take no datum, the others need one (add_datum).
+    """
+    return await _call(_session.add_geometric_tolerance, control, tolerance_mm, view, edge_mm, at_mm, datums,
+                       diameter, material)
+
+
+@mcp.tool()
+async def add_surface_finish(roughness: str, view: str, edge_mm: list, at_mm: list, process: str = "machined") -> dict:
+    """Put a surface finish symbol ('Ra 1.6') on an edge of a view. process: 'machined', 'unmachined' or 'any'."""
+    return await _call(_session.add_surface_finish, roughness, view, edge_mm, at_mm, process)
+
+
+@mcp.tool()
+async def add_center_marks(view: str | None = None) -> dict:
+    """Put centre marks on the holes of a view, or of all views, that has none yet."""
+    return await _call(_session.add_center_marks, view)
+
+
+@mcp.tool()
+async def add_parts_list(view: str, at_mm: list, kind: str = "top_level", balloons: bool = True) -> dict:
+    """Add a parts list (BOM) for a view of an assembly, and balloons numbering the parts in the view.
+
+    at_mm is the table's upper left corner. kind: 'top_level', 'parts' (parts
+    only) or 'indented' (with sub-assemblies).
+    """
+    return await _call(_session.add_parts_list, view, at_mm, kind, balloons, _allow_pending=True)
+
+
+@mcp.tool()
+async def read_drawing() -> dict:
+    """Read the current sheet: views, dimensions, notes, and its problems (views off the sheet or overlapping,
+    dimensions that lost their edge or cover each other).
+    """
+    return await _call(_session.read_drawing)
 
 
 # Tools that work around a held call or would nest: never inside a batch.
