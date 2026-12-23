@@ -39,6 +39,12 @@ SMOKE = {
     "test_import.py::test_an_imported_part_can_be_built_on",
     "test_joints.py::test_a_refused_mate_leaves_the_assembly_as_it_was",
     "test_joints.py::test_check_motion_steps_the_knee_and_finds_the_clash",
+    "test_configurations.py::test_a_configuration_has_its_own_size_and_features",
+    "test_more_shapes.py::test_a_spring",
+    "test_sheet_metal.py::test_an_edge_flange_and_its_dxf",
+    "test_assembly_tools.py::test_pack_and_go_copies_every_file",
+    "test_drawings.py::test_section_and_detail",
+    "test_extras.py::test_a_dxf_outline_becomes_a_solid",
 }
 
 

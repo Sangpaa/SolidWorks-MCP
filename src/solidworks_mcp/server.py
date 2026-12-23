@@ -8,6 +8,7 @@ rather than getting an opaque stack trace.
 
 import argparse
 import asyncio
+import os
 import sys
 import time
 from importlib import resources
@@ -2124,6 +2125,37 @@ async def run_macro(path: str, module: str, procedure: str = "main") -> dict:
     """
     return await _call(_session.run_macro, path, module, procedure, _allow_pending=True)
 
+
+def _leave_out(families: str) -> None:
+    """Take whole families of tools off the list (SOLIDWORKS_MCP_LEAVE_OUT):
+    each tool's description costs the agent context, used or not."""
+    wanted = {f.strip().lower() for f in families.split(",") if f.strip()}
+    unknown = wanted - set(_FAMILIES)
+    if unknown:
+        sys.exit(f"SOLIDWORKS_MCP_LEAVE_OUT: no tool family {sorted(unknown)}; there are {sorted(_FAMILIES)}.")
+    for family in wanted:
+        for name in _FAMILIES[family]:
+            mcp.remove_tool(name)
+
+
+_FAMILIES = {
+    "configurations": ("get_properties", "set_properties", "list_configurations", "activate_configuration",
+                       "add_configuration", "delete_configuration", "rename_feature", "group_features", "roll_back"),
+    "shapes": ("add_draft", "add_dome", "cut_revolved_profile", "add_helix", "sweep_along", "scale_bodies",
+               "move_bodies", "delete_bodies", "save_body", "delete_faces", "add_cosmetic_thread",
+               "add_coordinate_system", "section_properties", "check_geometry", "analyze_draft"),
+    "sheet_metal": ("add_base_flange", "add_edge_flange", "add_sketched_bend", "flatten_sheet",
+                    "export_flat_pattern"),
+    "assembly_extras": ("set_component_state", "pattern_components", "mirror_components", "explode_view",
+                        "pack_and_go"),
+    "drawings": ("new_drawing", "open_drawing", "save_drawing", "add_drawing_sheet", "activate_sheet",
+                 "add_drawing_view", "add_section_view", "add_detail_view", "import_model_dimensions",
+                 "arrange_dimensions", "add_drawing_dimension", "set_dimension_tolerance", "add_drawing_note",
+                 "add_datum", "add_geometric_tolerance", "add_surface_finish", "add_center_marks", "add_parts_list",
+                 "read_drawing"),
+    "extras": ("lookup_api", "import_dxf_sketch", "set_document_units", "export_files", "run_macro"),
+}
+_leave_out(os.environ.get("SOLIDWORKS_MCP_LEAVE_OUT", ""))
 
 # Tools that work around a held call or would nest: never inside a batch.
 _NOT_IN_BATCH = frozenset({"batch", "stop_python", "answer_dialog", "list_dialogs"})

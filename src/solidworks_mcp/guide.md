@@ -332,6 +332,44 @@ stray drag in SolidWorks can change the part.
   `set_dimension` (names from `read_sketch` or `list_dimensions`). Their
   planes work by name in `add_mirror` and `cut_profile_through_plane`.
 
+### A working drawing
+
+1. Save the part, then `new_drawing` (A3, first angle by default). It returns
+   the view names; keep them.
+2. `import_model_dimensions`, then `add_drawing_dimension` for what is missing.
+   Point at edges with MODEL coordinates from `list_edges`, away from their ends.
+3. `add_section_view` through holes and pockets, `add_detail_view` for small
+   features. Leave room: `at_mm` is on the sheet, from its lower left.
+4. Function first: `add_datum` on the locating face, `set_dimension_tolerance`
+   with a fit on bearing seats and dowels, `add_geometric_tolerance` for hole
+   positions, `add_surface_finish` on sealing and running faces.
+5. `read_drawing` lists overlaps and dimensions that lost their edge.
+   `save_drawing` to .png and look at it, then to .slddrw and .pdf.
+
+The title block fills from the model's custom properties: `set_properties` on
+the part. Write notes in Latin letters if the PDF loses lines (section 8).
+
+### Sheet metal
+
+`add_base_flange` with a closed outline (a plate) or an open line and
+`width_mm` (a bent profile), then `add_edge_flange` on edges of the large face or
+`add_sketched_bend` along a drawn line. Check the developed length by hand: a
+90° bend takes pi/2 · (R + K·t). `flatten_sheet` measures the blank,
+`export_flat_pattern` writes the DXF for the laser.
+
+### A part from a 2D drawing
+
+`import_dxf_sketch` one view (use `layers` to leave out dimensions, `origin_mm` to
+lay its corner on the origin), `extrude_sketch` it, then import the other views
+on their planes and `cut_sketch` what they show. Compare the volume and box with
+the drawing's dimensions.
+
+### Variants
+
+`add_configuration` with its own dimensions and suppressed features keeps
+sizes of one part in one file; `pack_and_go` freezes a whole assembly in a
+folder before a large change.
+
 ## 5. 3D printing
 
 - Leave a gap of about 0.2-0.4 mm between printed parts that slide together,
@@ -440,6 +478,9 @@ Times below are from a 2033-component, 212-mate assembly on SOLIDWORKS 2021.
   arbitrary planes (a person's planes work in `add_mirror` and
   `cut_profile_through_plane`), free arcs inside polygon profiles (round corners with
   `corner_radii_mm`; other curves need revolves, splines, slots or holes).
+- SolidWorks 2021 SP4.1 left out of PDF and PNG drawings all that is drawn
+  after the first Korean, Japanese or Chinese note, with every font tried;
+  .dxf and .slddrw were whole. `save_drawing` warns when a sheet has such notes.
 - SolidWorks' heap grows over long sessions and is not given back. When the
   system's commit charge runs out, SolidWorks stops with "Windows resources
   are very low" (measured at such a warning: 34 GB committed by SolidWorks,

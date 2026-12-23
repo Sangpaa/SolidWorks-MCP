@@ -24,7 +24,10 @@ it "looks about right".
 > - a limit on open document windows (`SOLIDWORKS_MCP_MAX_OPEN_DOCUMENTS`, default 8)
 > - memory figures in `get_status`, a `memory_warning` before SolidWorks runs out of commit,
 >   `restart_solidworks`, and screenshots that no longer grow SolidWorks' memory
-> - notes on driving SOLIDWORKS Simulation
+> - native Simulation studies with `run_static_study`, and notes on driving SOLIDWORKS Simulation
+> - working drawings (sections, details, tolerances, datums, parts lists), sheet metal,
+>   configurations, component patterns, exploded views, Pack and Go, DXF import; some of it
+>   learned from other servers ([THIRD_PARTY.md](THIRD_PARTY.md))
 >
 > It is **not** published to PyPI: `uvx solidworks-mcp` installs the
 > upstream package, so install from this repository as shown below.
@@ -511,6 +514,102 @@ The server speaks MCP over **stdio**.
 `export` and `screenshot` work on assemblies too. Measuring tools resolve a
 lightweight component before they measure it.
 
+### Properties, configurations and the feature tree
+
+| Tool | Purpose |
+|---|---|
+| `get_properties(configuration)` | Custom properties of the current document (title block, part number), of the whole file or one configuration. |
+| `set_properties(properties, configuration)` | Write custom properties: {"Material": "6061-T6", "Rev": "B"}; None deletes one. |
+| `list_configurations` | The configurations of the current part or assembly, and which is active. |
+| `activate_configuration(name)` | Switch to another configuration (list_configurations). |
+| `add_configuration(name, parent, description, dimensions, suppress, unsuppress, activate)` | Add a configuration that differs from the active one: a longer variant, one without holes. |
+| `delete_configuration(name)` | Delete a configuration that is not the active one. |
+| `rename_feature(name, new_name)` | Give a feature, sketch or plane a name that says what it is; its dimensions follow ('D1@Boss' becomes 'D1@Plate'). |
+| `group_features(features, folder)` | Put features that follow one another in the tree into a folder. |
+| `roll_back(feature, before)` | Roll the feature tree back to just after a feature (before=True: just before it), to look or insert there; without feature, to the end again. |
+
+### More shapes and checks
+
+| Tool | Purpose |
+|---|---|
+| `add_draft(neutral_face, faces, angle_deg, add_material)` | Slope faces by angle_deg from a neutral face, where they keep their size (mould and casting draft). |
+| `add_dome(face, height_mm, concave, elliptical)` | Put a dome of height_mm on a planar face, or with concave=True a hollow into it. |
+| `cut_revolved_profile(profile_mm, angle_deg, corner_radii_mm, axis_mm)` | Turn material away: a groove, an O-ring seat, a relief. |
+| `add_helix(plane, diameter_mm, pitch_mm, turns, center_mm, start_angle_deg, clockwise, reverse)` | Draw a helix to sweep along with sweep_along: a spring, a coil, a worm. |
+| `sweep_along(path, profile, diameter_mm, cut)` | Sweep along a sketch or helix, given by name: a round section of diameter_mm, or a closed profile sketch. |
+| `scale_bodies(factor, about, bodies)` | Scale bodies by one factor, or [x, y, z] (mould shrinkage), about the 'origin' or the 'centroid'. Without bodies all are scaled. |
+| `move_bodies(translate_mm, rotate_deg, about_mm, copies, bodies)` | Move bodies by translate_mm [x, y, z], or turn them by rotate_deg about one axis through about_mm. |
+| `delete_bodies(bodies, keep)` | Delete solid bodies by name (list_bodies), or with keep=True all but these. |
+| `save_body(body, path)` | Save one body of a multi-body part as a part file of its own, linked to this one. The current part stays current. |
+| `delete_faces(faces, heal)` | Remove faces and close the solid: takes a hole, boss or fillet off an imported part that has no feature tree. |
+| `add_cosmetic_thread(edge, size, length_mm)` | Mark a round edge as a thread for drawings ('M6x1'), without cutting it. |
+| `add_coordinate_system(vertex_mm, x_edge, y_edge, flip_x, flip_y)` | Name a coordinate system at a corner of the part, for exports, CNC or measuring. |
+| `section_properties(faces)` | Area, centroid and second moments of area of planar faces in one plane, for hand calculations. |
+| `check_geometry` | Ask SolidWorks whether the bodies are sound: faulty faces and edges, failing features. Do this after an import or before export. |
+| `analyze_draft(pull, min_deg)` | How far each face slopes against the pull direction of a mould: 90 faces it, 0 is a wall along it, negative faces away. |
+
+### Sheet metal
+
+| Tool | Purpose |
+|---|---|
+| `add_base_flange(points_mm, thickness_mm, bend_radius_mm, width_mm, k_factor, plane, reverse)` | Start a sheet-metal part: a plate, or a bent line extruded to width_mm. |
+| `add_edge_flange(edge, length_mm, angle_deg, bend_radius_mm, flip)` | Bend a flange up along a straight edge of the sheet. |
+| `add_sketched_bend(sketch, angle_deg, bend_radius_mm, reverse, face)` | Bend the sheet along a line drawn on one of its flat faces. |
+| `flatten_sheet(flat)` | Unfold the sheet-metal part and measure the flat blank; flat=False folds it again. |
+| `export_flat_pattern(path, bend_lines)` | Write the flat pattern as .dxf or .dwg, 1:1, for laser cutting, with its bend lines unless bend_lines=False. Save the part first. |
+
+### Component states, patterns and Pack and Go
+
+| Tool | Purpose |
+|---|---|
+| `set_component_state(components, state, fixed, visible)` | Suppress or resolve components, fix or free them, hide or show them. |
+| `pattern_components(components, count, axis, spacing_mm, angle_deg)` | Repeat components in a row or a circle, as one feature that follows its originals. |
+| `mirror_components(components, plane)` | Place mirrored copies of components across the assembly's 'front', 'top' or 'right' plane. |
+| `explode_view(steps, show)` | Make an exploded view, or show and collapse the one there is. |
+| `pack_and_go(folder, prefix, suffix, drawings)` | Copy the current document and all files it uses into an empty folder, the copies referring to each other: to share or keep a version. |
+
+### Working drawings
+
+`make_drawing` prints a dimensioned sketch in one call. These build a drawing
+step by step: views, sections, details, tolerances, a parts list.
+
+| Tool | Purpose |
+|---|---|
+| `new_drawing(model_path, sheet, scale, projection, views, sheet_format)` | Start a drawing of the current (or a saved) model; it becomes the current document. |
+| `open_drawing(path)` | Open a .slddrw; it becomes the current document (read_drawing shows it). |
+| `save_drawing(path)` | Save the drawing as .slddrw, or export .pdf, .dwg, .dxf or a .png to look at. Look at the picture before calling a drawing done. |
+| `add_drawing_sheet(name, sheet, scale)` | Add a sheet to the drawing and turn to it. |
+| `activate_sheet(name)` | Turn to another sheet of the drawing; the drawing tools work on the current one. |
+| `add_drawing_view(view, at_mm, model_path, scale, configuration)` | Place a view at at_mm on the sheet. |
+| `add_section_view(view, line_mm, at_mm, label, flip)` | Cut a view along a line and show the section at at_mm. |
+| `add_detail_view(view, center_mm, radius_mm, at_mm, scale, label)` | Show the round piece of a view about a model point, enlarged ('4:1'), at at_mm. |
+| `import_model_dimensions(view)` | Bring the model's own dimensions into the views, each once, and space them out. |
+| `arrange_dimensions(view)` | Space the dimensions of a view, or of all views, evenly round it. |
+| `add_drawing_dimension(view, points_mm, at_mm, direction)` | Dimension one edge of a view, or the distance between two. |
+| `set_dimension_tolerance(name, kind, upper_mm, lower_mm, hole_fit, shaft_fit)` | Tolerance a dimension of the part or drawing: 'symmetric' (upper_mm), 'bilateral', 'limit', 'fit' (hole_fit 'H7', shaft_fit 'g6'), 'basic', 'min', 'max' or 'none'. |
+| `add_drawing_note(text, at_mm, view, points_to_mm)` | Write a note at at_mm; with view and points_to_mm (a model point on an edge) it gets a leader. |
+| `add_datum(label, view, edge_mm, at_mm)` | Mark an edge of a view as a datum ('A') for feature control frames. |
+| `add_geometric_tolerance(control, tolerance_mm, view, edge_mm, at_mm, datums, diameter, material)` | Point a feature control frame (ISO 1101) at an edge of a view. |
+| `add_surface_finish(roughness, view, edge_mm, at_mm, process)` | Put a surface finish symbol ('Ra 1.6') on an edge of a view. process: 'machined', 'unmachined' or 'any'. |
+| `add_center_marks(view)` | Put centre marks on the holes of a view, or of all views, that has none yet. |
+| `add_parts_list(view, at_mm, kind, balloons)` | Add a parts list (BOM) for a view of an assembly, and balloons numbering the parts in the view. |
+| `read_drawing` | Read the current sheet: views, dimensions, notes, and its problems (views off the sheet or overlapping, dimensions that lost their edge or cover each other). |
+
+### API lookup, DXF, units, many files
+
+| Tool | Purpose |
+|---|---|
+| `lookup_api(query, limit)` | Search SolidWorks' API as installed here, for run_python: methods with their arguments, properties, constants. |
+| `import_dxf_sketch(path, plane, origin_mm, layers)` | Draw the outline of an ASCII .dxf (lines, arcs, circles, polylines) as a sketch, then extrude_sketch or cut_sketch it. |
+| `set_document_units(system)` | Show the document in 'mmgs', 'cgs', 'mks' or 'ips' units. The tools keep using mm; sizes do not change. |
+| `export_files(files, folder, file_format)` | Export many saved parts and assemblies in one go. |
+| `run_macro(path, module, procedure)` | Run a recorded SolidWorks macro (.swp or .dll) the user names. It can do anything in SolidWorks: run only macros the user trusts, and nothing is rolled back. |
+
+These six families can be left off the tool list, which saves the agent about
+8,000 tokens of descriptions: set `SOLIDWORKS_MCP_LEAVE_OUT` to a comma-separated
+list of `configurations`, `shapes`, `sheet_metal`, `assembly_extras`,
+`drawings` and `extras`.
+
 ### Session tools
 
 | Tool | Purpose |
@@ -600,8 +699,16 @@ Feedback and contributions are welcome.
   by axis **or explicit index** (`_select_edges`). `list_faces`/`list_edges` let
   an agent inspect geometry before selecting.
 - Assemblies (M6): components, transforms, mates and interference detection.
-  Component patterns, in-context features, configurations, drawings and
-  Simulation (FEA) are out of scope.
+  In-context features and opposite-hand mirrored parts are out of scope.
+- Drawings: PDF and PNG exports of SolidWorks 2021 SP4.1 dropped everything drawn
+  after the first Korean, Japanese or Chinese note. Section and detail labels are
+  therefore written in English there, and `save_drawing` warns about such notes.
+- Tried on SolidWorks 2021 only: the drawing, sheet-metal, configuration and
+  Pack and Go tools.
+
+## Third-party work
+
+What came from other SolidWorks MCP servers, and their licences: [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Trademarks
 

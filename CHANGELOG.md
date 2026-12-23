@@ -5,6 +5,30 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (58 tools; what came from other servers is in THIRD_PARTY.md)
+- Working drawings: `new_drawing` (views at the largest standard scale that
+  fits, first or third angle), section, detail and projected views, dimensions,
+  tolerances and fits, datums, feature control frames, surface finish, notes,
+  centre marks, parts list with balloons, sheets; `read_drawing` lists what is
+  wrong with a sheet.
+- Sheet metal: `add_base_flange`, `add_edge_flange`, `add_sketched_bend`,
+  `flatten_sheet`, `export_flat_pattern`.
+- Shapes and checks: `add_draft`, `add_dome`, `cut_revolved_profile`,
+  `add_helix`, `sweep_along`, `scale_bodies`, `move_bodies`, `delete_bodies`,
+  `save_body`, `delete_faces`, `add_cosmetic_thread`, `add_coordinate_system`,
+  `section_properties`, `check_geometry`, `analyze_draft`.
+- Assemblies: `set_component_state`, `pattern_components`, `mirror_components`,
+  `explode_view`, `pack_and_go`.
+- Custom properties, configurations, `rename_feature`, `group_features`,
+  `roll_back`.
+- `lookup_api`, `import_dxf_sketch`, `set_document_units`, `export_files`,
+  `run_macro`.
+- `SOLIDWORKS_MCP_LEAVE_OUT` takes whole families of these off the tool list.
+
+### Changed (drawings)
+- A drawing's window keeps redrawing during a call: with it held still
+  SolidWorks took no dimensions or centre marks.
+
 ### Added (Simulation: assembled groups, member stress)
 - `combine_parts`: copies parts at their assembly transforms into one
   multi-body part, for a study of a bolted group. Sources stay read-only.
