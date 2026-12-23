@@ -4077,8 +4077,8 @@ class SolidWorksSession:
         return found
 
     def _ref_planes(self) -> list:
-        """All reference planes in tree order (fresh part: [Front, Top, Right, ...])."""
-        self._require_part()
+        """All reference planes in tree order (fresh document: [Front, Top, Right, ...])."""
+        self._require_model()
         planes = []
         for feat in self._iter_features():
             try:
@@ -8014,9 +8014,9 @@ class SolidWorksSession:
 # Tool families in modules of their own: functions taking the session first, so
 # they work as its methods. Their READ_ONLY ones neither activate the document
 # nor take a history snapshot.
-from . import configurations, shape_tools, sheet_metal  # noqa: E402 - they import nothing from here
+from . import assembly_tools, configurations, shape_tools, sheet_metal  # noqa: E402 - they import nothing from here
 
-for _family in (configurations, shape_tools, sheet_metal):
+for _family in (configurations, shape_tools, sheet_metal, assembly_tools):
     for _tool in _family.TOOLS:
         setattr(SolidWorksSession, _tool.__name__, _reads_only(_tool) if _tool.__name__ in _family.READ_ONLY else _tool)
     SolidWorksSession._READ_ONLY_TOOLS |= _family.READ_ONLY

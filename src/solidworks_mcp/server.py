@@ -1851,6 +1851,62 @@ async def export_flat_pattern(path: str, bend_lines: bool = True) -> dict:
     return await _call(_session.export_flat_pattern, path, bend_lines)
 
 
+@mcp.tool()
+async def set_component_state(components: list, state: str | None = None, fixed: bool | None = None,
+                              visible: bool | None = None) -> dict:
+    """Suppress or resolve components, fix or free them, hide or show them.
+
+    components: list_components names. state: 'suppressed', 'lightweight' or
+    'resolved'. What is not given stays as it is.
+    """
+    return await _call(_session.set_component_state, components, state, fixed, visible)
+
+
+@mcp.tool()
+async def pattern_components(components: list, count: int, axis: str, spacing_mm: float | None = None,
+                             angle_deg: float | None = None, name: str = "ComponentPattern") -> dict:
+    """Repeat components in a row or a circle, as one feature that follows its originals.
+
+    axis: 'x', 'y' or 'z' of the assembly: the direction of a row (spacing_mm, may
+    be negative) or what a circle turns about (angle_deg between neighbours).
+    count includes the originals. Free the seeds of mates that would hold copies.
+    """
+    return await _call(_session.pattern_components, components, count, axis, spacing_mm, angle_deg, name,
+                       _allow_pending=True)
+
+
+@mcp.tool()
+async def mirror_components(components: list, plane: str) -> dict:
+    """Place mirrored copies of components across the assembly's 'front', 'top' or 'right' plane.
+
+    The same parts are placed again; no opposite-hand part is made, so this suits
+    symmetric parts. For a left/right pair mirror the part itself (add_mirror).
+    """
+    return await _call(_session.mirror_components, components, plane, _allow_pending=True)
+
+
+@mcp.tool()
+async def explode_view(steps: list | None = None, show: bool = True) -> dict:
+    """Make an exploded view, or show and collapse the one there is.
+
+    steps: [{"components": ["bolt-1"], "axis": "z", "distance_mm": 50}, ...], done
+    in order; a negative distance goes the other way. Without steps, show=True
+    explodes and show=False collapses it.
+    """
+    return await _call(_session.explode_view, steps, show)
+
+
+@mcp.tool()
+async def pack_and_go(folder: str, prefix: str = "", suffix: str = "", drawings: bool = True) -> dict:
+    """Copy the current document and all files it uses into an empty folder, the copies referring to each other: to
+    share or keep a version.
+
+    prefix and suffix rename the copies. Drawings of the same name lying beside
+    the files come along unless drawings=False. Save everything first.
+    """
+    return await _call(_session.pack_and_go, folder, prefix, suffix, drawings, _allow_pending=True)
+
+
 # Tools that work around a held call or would nest: never inside a batch.
 _NOT_IN_BATCH = frozenset({"batch", "stop_python", "answer_dialog", "list_dialogs"})
 # Echoes of the input and frame details: dropped from all but the last step's result.
