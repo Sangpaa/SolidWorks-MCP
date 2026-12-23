@@ -950,6 +950,12 @@ def _solve(session, cw, name, folder, database, material, fixed, loads, size, ra
     code = _call(study, "RunAnalysis")
     if code == 22:
         raise SolidWorksError("Simulation RunAnalysis returned error code 22 (swsRunAnalysisErrorAuthorizationFailed).")
+    if code == 24:
+        # One part lost its remote load at 4 mm with every face, fixture and solver tried (direct
+        # sparse then returned zero displacement and reaction); at 3 mm the same study solved.
+        raise SolidWorksError("Simulation RunAnalysis returned error code 24 (swsRunAnalysisErrorAnalysisFailed). "
+                              "Try another mesh size first (seen: remote load lost at 4 mm, solved at 3 mm); "
+                              "then check that every body touches a held one (find_contact_faces).")
     _check(code, "RunAnalysis")
     lap("solve_s")
     session._operation_stage = f"{name}: results and plots"
@@ -1179,6 +1185,14 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
     per_body = {k: _material_library(session, v, database) for k, v in (body_materials or {}).items()}
     database, material = _material_library(session, material, database)
     original_selection = _selections(session, fixed_faces, loads, bolts, controls)[1]
+    loose = []
+    if len(bodies) > 1:
+        try:
+            loose = _quick(session, lambda: contacts.loose_bodies(
+                [contacts.face_record(session, f) for f in _all_faces(session)],
+                _face_bodies(session), original_selection["fixed_indices"]))
+        except Exception:  # noqa: BLE001 - a hint for a failed solve, never a reason to stop
+            loose = []
     timing["materials_and_faces_s"] = round(time.perf_counter() - mark, 2)
     session._operation_stage = "Simulation add-in"
     mark = time.perf_counter()
@@ -1191,6 +1205,8 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
               "fixed_faces": fixed_faces, "loads": loads,
               "mesh_sizes_mm": mesh_sizes_mm, "summary_json": str(folder / "summary.json"),
               "summary_csv": str(folder / "summary.csv"), "studies": []}
+    if loose:
+        report["loose_bodies"] = loose
     if restarted:
         report["restarted_solidworks"] = restarted
     report["workspace"] = {"path": str(workspace), "reused": reuse}
@@ -1243,6 +1259,8 @@ def run_static_study(session, study_name, output_dir, material, fixed_faces, loa
         _workspace[0] = {"pid": getattr(session, "pid", None), "digest": digest, "path": str(workspace)}
     except Exception as exc:
         report["error"] = f"Simulation {stage} failed: {exc}"
+        if loose:
+            report["error"] += f" Bodies {loose} touch no held body: remove them or hold them."
         report["failed_operation"] = session._operation_stage
     finally:
         # Never close a different open document on a failed OpenDoc6.

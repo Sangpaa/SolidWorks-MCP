@@ -14,6 +14,8 @@ All notable changes to this project are documented here. This project follows
   99 % surface von Mises without nodes on fixed, loaded, bolted or
   body-to-body contact faces. The overall peak sat on a bonded edge in most
   assembled groups and could not be used to compare two designs.
+- Bodies with no touching path to a held face are listed as `loose_bodies`, and
+  named when the solve fails; error 24 says what to try first.
 
 ### Changed (Simulation: speed)
 - Stresses are read once, 25 faces a call, for the peak's face, the bodies and

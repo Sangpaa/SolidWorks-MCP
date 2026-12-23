@@ -93,6 +93,25 @@ def own_contacts(records, owners) -> set:
     return hit
 
 
+def loose_bodies(records, owners, held) -> list:
+    """Bodies with no chain of touching bodies to one of the held faces."""
+    links = {}
+    known = [(i, r) for i, r in enumerate(records) if r is not None]
+    for n, (i, a) in enumerate(known):
+        for j, b in known[n + 1:]:
+            if owners[i] != owners[j] and owners[j] not in links.get(owners[i], ()) and touches(a, b):
+                links.setdefault(owners[i], set()).add(owners[j])
+                links.setdefault(owners[j], set()).add(owners[i])
+    reached = {owners[i] for i in held}
+    todo = list(reached)
+    while todo:
+        for body in links.get(todo.pop(), ()):
+            if body not in reached:
+                reached.add(body)
+                todo.append(body)
+    return sorted(set(owners) - reached)
+
+
 def _placed_bodies(session, part):
     """Copies of the part's visible solid bodies, moved into place. A file that
     was not open before is opened read-only and closed again."""

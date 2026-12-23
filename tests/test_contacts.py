@@ -38,6 +38,13 @@ def test_own_contacts_need_two_bodies():
     assert contacts.own_contacts(records, ["a"] * 4) == set()
 
 
+def test_loose_bodies_have_no_chain_to_a_held_face():
+    records = [plane(0), plane(5), plane(5), plane(9), plane(9), plane(50)]
+    owners = ["a", "a", "b", "b", "c", "d"]
+    assert contacts.loose_bodies(records, owners, [0]) == ["d"]
+    assert contacts.loose_bodies(records, owners, [5]) == ["a", "b", "c"]
+
+
 @pytest.mark.parametrize("change,match", [
     ({"path": "missing.SLDPRT"}, "no .SLDPRT"), ({"transform": [1, 2]}, "12 numbers"),
     ({"transform": [2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]}, "not a rotation"), ({"turn": 1}, "unknown fields")])
