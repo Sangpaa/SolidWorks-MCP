@@ -6236,7 +6236,7 @@ class SolidWorksSession:
         skew = [0.267, 0.535, 0.802]  # along no model axis, so no ray grazes a face
         starts = [mm_to_m(c - self._EDGE_PROBE_MM * u) for point, _, _ in probes for c, u in zip(point, up)]
         first = {}
-        for ray, distance, leaving in self._ray_hits(body, starts, skew * len(probes)):
+        for ray, distance, leaving, _ in self._ray_hits(body, starts, skew * len(probes)):
             if distance < first.get(ray, (math.inf,))[0]:
                 first[ray] = (distance, leaving)
         loose = [probes[ray] for ray in range(len(probes)) if not first.get(ray, (0, False))[1]]
@@ -6301,11 +6301,12 @@ class SolidWorksSession:
     _WALL_BATCH_RAYS = 2000   # rays per call to SolidWorks
     _WALL_TIME_S = 60.0       # a call may take 120 s: 24064 rays on a small cap took 151
 
-    def _thin_walls(self, body, triangles, min_wall_mm) -> dict:
+    def _thin_walls(self, body, triangles, min_wall_mm, parallel_only=False) -> dict:
         """Wall thickness straight through the material from sample points on
         every face, and the faces thinner than min_wall_mm. The rays go in
         batches that each spread over all faces, until _WALL_TIME_S has
-        passed; `rays` says how many were measured of how many planned."""
+        passed; `rays` says how many were measured of how many planned.
+        parallel_only leaves out edges, where two faces meet at over 30 degrees."""
         samples, spacing = self._wall_samples(triangles, min_wall_mm)
         batches = max(1, math.ceil(len(samples) / self._WALL_BATCH_RAYS))
         began, through, measured = time.monotonic(), {}, 0
@@ -6316,10 +6317,12 @@ class SolidWorksSession:
             starts = [mm_to_m(p - 1e-4 * n) for _, point, normal in chosen
                       for p, n in zip(point, normal)]  # just inside the material
             directions = [-n for _, _, normal in chosen for n in normal]
-            for ray, depth, leaving in self._ray_hits(body, starts, directions):
+            for ray, depth, leaving, across in self._ray_hits(body, starts, directions):
                 if not leaving:
                     continue  # a sample on a hollow face's facet starts in the air and enters first
-                index, point, _ = chosen[ray]
+                index, point, normal = chosen[ray]
+                if parallel_only and abs(sum(a * b for a, b in zip(across, normal))) < 0.866:
+                    continue
                 if 1e-3 < depth < through.get(index, (math.inf,))[0]:
                     through[index] = (depth, point)
             measured += len(chosen)
@@ -6338,7 +6341,7 @@ class SolidWorksSession:
 
     def _ray_hits(self, body, starts, directions) -> list:
         """Cast rays (starts in m, unit directions) at the body in one call:
-        (ray, distance in mm, whether it leaves the material there) per hit."""
+        (ray, distance in mm, whether it leaves the material there, the normal there) per hit."""
         model = self._model
         hits = model.RayIntersections(
             win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH, [body._oleobj_]),
@@ -6351,7 +6354,7 @@ class SolidWorksSession:
             row = points[h * RAY_HIT_WIDTH:(h + 1) * RAY_HIT_WIDTH]
             ray = int(row[1])
             found.append((ray, m_to_mm(math.dist(row[3:6], starts[3 * ray:3 * ray + 3])),
-                          bool(int(row[2]) & SW_RAY_HIT_EXIT)))
+                          bool(int(row[2]) & SW_RAY_HIT_EXIT), tuple(row[6:9])))
         return found
 
     # --- output ---------------------------------------------------------------
@@ -8017,9 +8020,22 @@ class SolidWorksSession:
 # Tool families in modules of their own: functions taking the session first, so
 # they work as its methods. Their READ_ONLY ones neither activate the document
 # nor take a history snapshot.
-from . import assembly_tools, configurations, drawings, extras, shape_tools, sheet_metal  # noqa: E402 - they import nothing from here
+from . import (  # noqa: E402 - they import nothing from here
+    assembly_order,
+    assembly_tools,
+    configurations,
+    drawings,
+    extras,
+    fasteners,
+    machining,
+    robot_export,
+    shape_tools,
+    sheet_metal,
+    tolerances,
+)
 
-for _family in (configurations, shape_tools, sheet_metal, assembly_tools, drawings, extras):
+for _family in (configurations, shape_tools, sheet_metal, assembly_tools, drawings, extras,
+                assembly_order, fasteners, machining, tolerances, robot_export):
     for _tool in _family.TOOLS:
         setattr(SolidWorksSession, _tool.__name__, _reads_only(_tool) if _tool.__name__ in _family.READ_ONLY else _tool)
     SolidWorksSession._READ_ONLY_TOOLS |= _family.READ_ONLY

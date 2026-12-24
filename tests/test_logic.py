@@ -1126,7 +1126,7 @@ def test_the_wall_check_stops_in_time_and_says_how_much_it_measured(s, monkeypat
 
     def rays(body, starts, directions):
         cast.append(len(starts) // 3)
-        return [(ray, 2.0, True) for ray in range(len(starts) // 3)]  # each leaves the material 2 mm on
+        return [(ray, 2.0, True, (0.0, 0.0, 1.0)) for ray in range(len(starts) // 3)]  # each leaves the material 2 mm on
 
     monkeypatch.setattr(s, "_ray_hits", rays)
     triangles = _quad(0, [(0, 0, 0), (100, 0, 0), (100, 100, 0), (0, 100, 0)], (0, 0, -1))
