@@ -367,6 +367,20 @@ lay its corner on the origin), `extrude_sketch` it, then import the other views
 on their planes and `cut_sketch` what they show. Compare the volume and box with
 the drawing's dimensions.
 
+### Before a part or an assembly goes out
+
+Through `more_tools` (group `design_checks`):
+
+- `check_fasteners` first: it takes about a minute for some hundred screws.
+- `check_assembly_order` one sub-assembly at a time (`inside`); the time grows
+  with the pairs of parts. A stuck screw gives `screw_room_mm`: compare it with the
+  screw and the short arm of the key before calling it a mistake.
+- `check_machinability` on every part that is milled. Read a finding back on
+  the part (`list_faces`, a screenshot): 3-axis from fixed sides is a strict view.
+- `tolerance_stack` for the gaps that matter: bearing seats, axial play, dowels.
+- `export_robot_model`: check `freedom` against a count by hand, and the names in
+  `joints`, before trusting a simulation.
+
 ### Variants
 
 `add_configuration` with its own dimensions and suppressed features keeps

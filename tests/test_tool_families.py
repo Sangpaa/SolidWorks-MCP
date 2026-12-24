@@ -22,9 +22,22 @@ def _listed(families):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the session's modules need pywin32")
 def test_every_family_tool_has_a_session_method_and_a_server_tool():
-    from solidworks_mcp import assembly_tools, configurations, drawings, extras, shape_tools, sheet_metal
+    from solidworks_mcp import (
+        assembly_order,
+        assembly_tools,
+        configurations,
+        drawings,
+        extras,
+        fasteners,
+        machining,
+        robot_export,
+        shape_tools,
+        sheet_metal,
+        tolerances,
+    )
     from solidworks_mcp.session import SolidWorksSession
-    made = [f.__name__ for m in (configurations, shape_tools, sheet_metal, assembly_tools, drawings, extras) for f in m.TOOLS]
+    made = [f.__name__ for m in (configurations, shape_tools, sheet_metal, assembly_tools, drawings, extras,
+                                     assembly_order, fasteners, machining, tolerances, robot_export) for f in m.TOOLS]
     assert sorted(made) == sorted(FAMILY_TOOLS)
     assert all(hasattr(SolidWorksSession, n) for n in made)
     assert set(made) <= server._BATCHABLE

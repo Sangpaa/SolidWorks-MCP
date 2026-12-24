@@ -5,6 +5,19 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added (design checks; described on demand, group `design_checks`)
+- `check_assembly_order`: takes an assembly apart along straight lines: an
+  order, groups that only leave together, parts locked in and by what, and
+  room for screws with their key. Snap rings open.
+- `check_fasteners`: thread engagement, room below the tip, holes out of line,
+  preload and pressure under the head of every screw.
+- `check_machinability`: set-ups for 3-axis milling, faces no tool reaches,
+  sharp inner corners, thin and long tools, deep holes, thin walls.
+- `tolerance_stack`: worst case and root-sum-square of a chain of dimensions,
+  with ISO 286 fits or the tolerances in the model.
+- `export_robot_model`: MuJoCo or URDF with joints from the mates, masses and
+  inertias from SolidWorks, and closed loops as constraints (MuJoCo).
+
 ### Added (58 tools; what came from other servers is in THIRD_PARTY.md)
 - Working drawings: `new_drawing` (views at the largest standard scale that
   fits, first or third angle), section, detail and projected views, dimensions,

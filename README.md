@@ -516,12 +516,12 @@ lightweight component before they measure it.
 
 ### Tools described on demand
 
-The six groups below are not on the tool list, so their descriptions cost no
+The seven groups below are not on the tool list, so their descriptions cost no
 context until they are used. The agent sees their names in `more_tools`, asks it
 for the ones it needs, and runs them with `batch`. To list groups as ordinary
 tools, set `SOLIDWORKS_MCP_LIST` to `all` or a comma-separated list of
-`configurations`, `shapes`, `sheet_metal`, `assembly_extras`, `drawings` and
-`extras`.
+`configurations`, `shapes`, `sheet_metal`, `assembly_extras`, `drawings`,
+`design_checks` and `extras`.
 
 ### Properties, configurations and the feature tree
 
@@ -603,6 +603,19 @@ step by step: views, sections, details, tolerances, a parts list.
 | `add_center_marks(view)` | Put centre marks on the holes of a view, or of all views, that has none yet. |
 | `add_parts_list(view, at_mm, kind, balloons)` | Add a parts list (BOM) for a view of an assembly, and balloons numbering the parts in the view. |
 | `read_drawing` | Read the current sheet: views, dimensions, notes, and its problems (views off the sheet or overlapping, dimensions that lost their edge or cover each other). |
+
+### Design checks
+
+Can it be assembled, bolted, milled, and will it fit; and the assembly as a
+simulation model. The checks find points to look at. They do not approve a design.
+
+| Tool | What it does |
+|---|---|
+| `check_assembly_order(components, inside, directions, screws, tool_mm)` | Takes the assembly apart along straight lines: an order that works (backwards: how to assemble it), parts that only leave together, and parts that are locked in, with what holds them. Screws need room for their length and the key |
+| `check_fasteners(components, min_engagement, torques_nm, seat_limit_mpa, ...)` | Every screw's thread engagement, room below the tip, holes out of line, preload and pressure under the head |
+| `check_machinability(sides, min_tool_mm, max_reach, min_wall_mm)` | 3-axis milling: the set-ups needed, faces no tool reaches, sharp inner corners, faces that need thin or long tools, deep holes, thin walls |
+| `tolerance_stack(chain, min_mm, max_mm)` | Worst case and root-sum-square of a chain of dimensions with ISO 286 fits, plus/minus values or the tolerances in the model, and each one's share |
+| `export_robot_model(path, up, floating, hold, meshes)` | MuJoCo (`.xml`) or URDF (`.urdf`) with joints found from the mates, SolidWorks' masses and inertias, STL meshes, and closed loops as constraints (MuJoCo) |
 
 ### API lookup, DXF, units, many files
 

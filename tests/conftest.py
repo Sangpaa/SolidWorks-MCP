@@ -44,6 +44,7 @@ SMOKE = {
     "test_sheet_metal.py::test_an_edge_flange_and_its_dxf",
     "test_assembly_tools.py::test_pack_and_go_copies_every_file",
     "test_drawings.py::test_section_and_detail",
+    "test_fasteners.py::test_a_bolted_cover",
     "test_extras.py::test_a_dxf_outline_becomes_a_solid",
 }
 

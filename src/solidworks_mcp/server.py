@@ -32,7 +32,7 @@ Conventions
 - Other orientations: add_plane (an offset, or turned about x/y/z) and build on it with add_extruded_profile_on_plane or cut_profile_through_plane.
 - In a part a person drew, their sketches and planes work by name: read_sketch, extrude_sketch, cut_sketch; plane='Plane1' in add_mirror and cut_profile_through_plane.
 - Flowing outlines (an S-bend, a hub running into a beam): add_sketch with lines, tangent arcs and splines, then extrude_sketch / cut_sketch.
-- Not every tool is listed: more_tools describes those for drawings, sheet metal, configurations and properties, more shapes and checks, component patterns, Pack and Go, DXF import and API lookup; run them with batch.
+- Not every tool is listed: more_tools describes those for drawings, sheet metal, configurations and properties, more shapes and checks, component patterns, Pack and Go, DXF import, API lookup, and design checks (assembly order, screws, milling, tolerance stacks, MuJoCo/URDF export); run them with batch.
 - Drawings: new_drawing, then point at a view's edges with MODEL coordinates (list_edges of the part) and place text on the SHEET in mm; read_drawing lists problems, save_drawing to .png shows the result.
 - A joint: concentric mate (cylinders by list_faces index, '#5') + coincident + angle mate; the angle mate's dimension turns it (set_dimension, check_motion).
 
@@ -1587,6 +1587,101 @@ async def get_assembly_bounding_box() -> dict:
 
 
 @mcp.tool()
+async def check_assembly_order(components: list[str] | None = None, inside: str | None = None,
+                               directions: list | None = None, screws: list[str] | None = None, tool_mm: float = 60.0,
+                               tolerance_mm: float = 0.2) -> dict:
+    """Can the assembly be put together: which component comes out along which straight line, in what order, and what
+    is locked in. take_apart backwards is an order of assembly.
+
+    components: only these (names, or 'SHCS*'); inside: the parts of this
+    sub-assembly instead of the top level, where a sub-assembly moves as one.
+    directions: '+z' or [x, y, z]; without it the six axes and the axes of the
+    parts' own cylinders. Screws (by name, or as given in screws) need free
+    room for their length plus tool_mm, everything else a free way out.
+    remove lists several parts where they only leave together; stuck gives
+    parts no straight move frees, and what holds each: that may still come out
+    by turning or tilting; screw_room_mm is what a stuck screw and its key have.
+    Snap rings (STW, circlip, ...) open and leave along their axis. overlapping: parts that share material where they
+    sit (threads, press fits, or a mistake), which is not counted as an
+    obstacle. Steps narrower than about twice tolerance_mm can be missed.
+    Minutes with more than about 60 parts.
+    """
+    return await _call(_session.check_assembly_order, components, inside, directions, screws, tool_mm, tolerance_mm,
+                       _allow_pending=True)
+
+
+@mcp.tool()
+async def check_fasteners(components: list[str] | None = None, min_engagement: float = 1.5, min_room_mm: float = 1.0,
+                          torques_nm: dict | None = None, nut_factor: float = 0.2, screw_yield_mpa: float = 1100.0,
+                          preload_share: float = 0.6, seat_limit_mpa: float | None = None) -> dict:
+    """Every screw of the assembly: thread engagement, room below the tip, holes out of line, pressure under the head.
+
+    Found by name (SHCS, CB, screw, bolt, ...) or given in components
+    ('Pin*'); a size in the name (M6x20) is taken as the thread. Alike screws come as one group, those with problems first.
+    min_engagement in thread diameters (about 1 in steel, 1.5 to 2 in
+    aluminium). Preload from torques_nm ({'M6': 10} or by name) and nut_factor
+    K (T = K d F), else preload_share of the yield load of the thread; 1100 MPa
+    is class 12.9, 940 class 10.9, 640 class 8.8. seat_limit_mpa: what the part under the head
+    stands, for your material. Threads must be ISO coarse; a tapped hole
+    may be drawn at its drill or its major diameter. A nut counts as a thread
+    (0.7 diameters are enough there); a screw into nothing is reported.
+    """
+    return await _call(_session.check_fasteners, components, min_engagement, min_room_mm, torques_nm, nut_factor,
+                       screw_yield_mpa, preload_share, seat_limit_mpa, _allow_pending=True)
+
+
+@mcp.tool()
+async def check_machinability(sides: list | None = None, min_tool_mm: float = 4.0, max_reach: float = 5.0,
+                              min_wall_mm: float = 1.5) -> dict:
+    """Can the current part be milled on a 3-axis machine: the set-ups it needs and what makes trouble.
+
+    sides the tool may come from ('+z' or [x, y, z]); without it the six axes
+    and those the part's own flats and holes face. Reports faces no tool
+    reaches, sharp inner corners, faces needing a tool thinner than min_tool_mm
+    or sticking out more than max_reach times its diameter, faces milled in parts
+    from several sides, holes deeper than max_reach diameters, and walls under
+    min_wall_mm. Faces are list_faces
+    indexes. These are points to raise with the machinist, not a verdict:
+    5-axis work, long tools and EDM do more, clamping is not looked at.
+    """
+    return await _call(_session.check_machinability, sides, min_tool_mm, max_reach, min_wall_mm, _allow_pending=True)
+
+
+@mcp.tool()
+async def tolerance_stack(chain: list[dict], min_mm: float | None = None, max_mm: float | None = None) -> dict:
+    """The gap a chain of toleranced dimensions leaves: worst case, root-sum-square, and each one's share.
+
+    chain, in order round the gap: {"name": "seat depth", "nominal_mm": 30,
+    "sign": 1 (opens the gap) or -1 (closes it), "plus_mm": 0.1, "minus_mm": 0}
+    (amounts; minus_mm defaults to plus_mm), or "fit": "H7" for the tolerance
+    (ISO 286 up to 250 mm, letters d to p; capitals are holes), or "dimension":
+    "D1@Sketch1" to read value and tolerance from the current model. "factor"
+    scales a link (0.5 for a radius from a diameter). With min_mm / max_mm it
+    says whether the gap stays inside, and outside_ppm if each tolerance is 3
+    sigma of a centred normal spread, an assumption real processes often miss.
+    """
+    return await _call(_session.tolerance_stack, chain, min_mm, max_mm)
+
+
+@mcp.tool()
+async def export_robot_model(path: str, up: str = "+z", floating: bool = False, hold: list[str] | None = None,
+                             meshes: bool = True, smallest_part_mm: float = 10.0) -> dict:
+    """Write the assembly as a simulation model: MuJoCo (.xml) or URDF (.urdf), joints read from the mates.
+
+    Components that cannot move against each other become one link with
+    SolidWorks' mass, centre and inertia. Angle and distance mates count as
+    drives: they are freed, an angle mate names its joint and gives it a motor;
+    name in hold those that hold parts together. Sub-assemblies are rigid. The
+    pose the assembly is in is joint zero. Loops (rods, linear actuators) are
+    closed by MuJoCo connect constraints; URDF leaves them open. floating frees
+    the base. meshes: STL files in a meshes folder beside it, without parts smaller
+    than smallest_part_mm; this loads every part. Meshes do not collide. Check
+    freedom, joints and left_out against what you expect.
+    """
+    return await _call(_session.export_robot_model, path, up, floating, hold, meshes, smallest_part_mm, _allow_pending=True)
+
+
+@mcp.tool()
 async def get_properties(configuration: str = "") -> dict:
     """Custom properties of the current document (title block, part number), of the whole file or one configuration."""
     return await _call(_session.get_properties, configuration)
@@ -2143,6 +2238,8 @@ _FAMILIES = {
                  "arrange_dimensions", "add_drawing_dimension", "set_dimension_tolerance", "add_drawing_note",
                  "add_datum", "add_geometric_tolerance", "add_surface_finish", "add_center_marks", "add_parts_list",
                  "read_drawing"),
+    "design_checks": ("check_assembly_order", "check_fasteners", "check_machinability", "tolerance_stack",
+                      "export_robot_model"),
     "extras": ("lookup_api", "import_dxf_sketch", "set_document_units", "export_files", "run_macro"),
 }
 _FAMILY_TOOLS = frozenset(n for names in _FAMILIES.values() for n in names)
